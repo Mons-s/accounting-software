@@ -14755,12 +14755,11 @@ class CashierApp(ctk.CTk):
         self._cart: list[dict] = []          # {product, qty}
         self._all_products: list[dict] = []
         self._active_category: str = "All"
-        self._cat_btns: dict = {}
+        self._held_bills: list[dict] = []
         self._barcode_buf = ""
         self._barcode_ts  = 0.0
         self._selected_client: dict | None = None   # loyalty customer lookup
         self._payment_mode: str = "Cash"
-        self._pay_btns: dict   = {}
         # Phase 6: shift management
         self._shift_id:        int | None = None
         self._shift_cash:      float      = 0.0
@@ -14844,20 +14843,10 @@ class CashierApp(ctk.CTk):
         self.bind("<Key>", self._on_key)
 
         # ── category tabs ──
-        self._cat_seg = ctk.CTkSegmentedButton(
-            left, values=["All"],
-            fg_color="#111827",
-            selected_color="#0d9488",
-            selected_hover_color="#0a7a70",
-            unselected_color="#1a2235",
-            unselected_hover_color="#2a3245",
-            text_color="#ffffff",
-            text_color_disabled="#94a3b8",
-            font=ctk.CTkFont(size=11),
-            height=30,
-            command=self._select_category,
-        )
-        self._cat_seg.grid(row=2, column=0, padx=14, pady=(0, 6), sticky="ew")
+        self._cat_tab_frame = ctk.CTkFrame(left, fg_color="transparent")
+        self._cat_tab_frame.grid(row=2, column=0, padx=14, pady=(0, 6), sticky="ew")
+        self._cat_btns: dict = {}
+        self._make_cat_btn("All", active=True)
 
         self._results_frame = ctk.CTkScrollableFrame(
             left, fg_color="transparent", corner_radius=0)
@@ -14870,10 +14859,18 @@ class CashierApp(ctk.CTk):
         right.grid_rowconfigure(2, weight=1)
         right.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(right, text="🛒  Cart",
+        cart_hdr = ctk.CTkFrame(right, fg_color="transparent")
+        cart_hdr.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+        cart_hdr.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(cart_hdr, text="🛒  Cart",
                      font=ctk.CTkFont(size=14, weight="bold"),
-                     text_color="#2dd4bf").grid(
-                         row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+                     text_color="#2dd4bf").grid(row=0, column=0, sticky="w")
+        self._held_badge = ctk.CTkButton(
+            cart_hdr, text="📋  Held (0)", height=26, width=100,
+            fg_color="#1e3a5f", hover_color="#2a4a6f",
+            font=ctk.CTkFont(size=11),
+            command=self._show_held)
+        self._held_badge.grid(row=0, column=1, sticky="e")
 
         # ── customer lookup bar ──
         cust_bar = ctk.CTkFrame(right, fg_color="#111827", corner_radius=6)
@@ -14945,25 +14942,33 @@ class CashierApp(ctk.CTk):
         pay_row = ctk.CTkFrame(foot, fg_color="transparent")
         pay_row.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         ctk.CTkLabel(pay_row, text="Pay via", font=ctk.CTkFont(size=11),
-                     text_color="#64748b").pack(side="left", padx=(0, 6))
-        for mode, icon in [("Cash", "💵"), ("UPI", "📱"), ("Card", "💳")]:
-            active = mode == "Cash"
-            btn = ctk.CTkButton(
-                pay_row, text=f"{icon} {mode}", height=30, width=82,
-                fg_color="#0d9488" if active else "#1a2235",
-                hover_color="#0a7a70" if active else "#2a3245",
-                text_color="#ffffff" if active else "#94a3b8",
-                font=ctk.CTkFont(size=11),
-                command=lambda m=mode: self._select_payment(m))
-            btn.pack(side="left", padx=3)
-            self._pay_btns[mode] = btn
+                     text_color="#64748b").pack(side="left", padx=(0, 8))
+        self._pay_seg = ctk.CTkSegmentedButton(
+            pay_row,
+            values=["💵 Cash", "📱 UPI", "💳 Card"],
+            fg_color="#111827",
+            selected_color="#0d9488",
+            selected_hover_color="#0a7a70",
+            unselected_color="#1a2235",
+            unselected_hover_color="#2a3245",
+            text_color="#ffffff",
+            text_color_disabled="#94a3b8",
+            font=ctk.CTkFont(size=11),
+            height=32,
+            command=self._select_payment,
+        )
+        self._pay_seg.set("💵 Cash")
+        self._pay_seg.pack(side="left", fill="x", expand=True)
 
         # ── action buttons ──
         btn_row = ctk.CTkFrame(foot, fg_color="transparent")
         btn_row.grid(row=2, column=0, sticky="ew")
-        ctk.CTkButton(btn_row, text="🗑  Clear", width=100, height=36,
+        ctk.CTkButton(btn_row, text="🗑  Clear", width=90, height=36,
                       fg_color="#1a2235", hover_color="#2a3245",
-                      command=self._clear_cart).pack(side="left", padx=(0, 8))
+                      command=self._clear_cart).pack(side="left", padx=(0, 4))
+        ctk.CTkButton(btn_row, text="⏸  Hold", width=84, height=36,
+                      fg_color="#1e3a5f", hover_color="#2a4a6f",
+                      command=self._hold_bill).pack(side="left", padx=(0, 8))
         ctk.CTkButton(btn_row, text="💾  Save Bill", height=36,
                       fg_color="#0d9488", hover_color="#0a7a70",
                       font=ctk.CTkFont(size=13, weight="bold"),
@@ -14982,31 +14987,46 @@ class CashierApp(ctk.CTk):
         self._refresh_results()
         self.after(0, self._rebuild_category_tabs)
 
+    def _make_cat_btn(self, cat: str, active: bool = False):
+        btn = ctk.CTkButton(
+            self._cat_tab_frame,
+            text=cat,
+            height=28,
+            fg_color="#0d9488" if active else "#1a2235",
+            hover_color="#0a7a70" if active else "#2a3245",
+            text_color="#ffffff" if active else "#94a3b8",
+            font=ctk.CTkFont(size=11),
+            corner_radius=14,
+            command=lambda c=cat: self._select_category(c),
+        )
+        btn.pack(side="left", padx=(0, 4))
+        self._cat_btns[cat] = btn
+        return btn
+
     def _rebuild_category_tabs(self):
         unique_cats = sorted({p.get("category") or "" for p in self._all_products if p.get("category")})
         cats = ["All"] + unique_cats
         if self._active_category not in cats:
             self._active_category = "All"
-        self._cat_seg.destroy()
-        self._cat_seg = ctk.CTkSegmentedButton(
-            self._left_panel,
-            values=cats,
-            fg_color="#111827",
-            selected_color="#0d9488",
-            selected_hover_color="#0a7a70",
-            unselected_color="#1a2235",
-            unselected_hover_color="#2a3245",
-            text_color="#ffffff",
-            text_color_disabled="#94a3b8",
-            font=ctk.CTkFont(size=11),
-            height=30,
-            command=self._select_category,
-        )
-        self._cat_seg.grid(row=2, column=0, padx=14, pady=(0, 6), sticky="ew")
-        self._cat_seg.set(self._active_category)
+        # destroy and recreate only when the set of categories changed
+        current = list(self._cat_btns.keys())
+        if current == cats:
+            return
+        for w in self._cat_tab_frame.winfo_children():
+            w.destroy()
+        self._cat_btns.clear()
+        for cat in cats:
+            self._make_cat_btn(cat, active=(cat == self._active_category))
 
     def _select_category(self, cat: str):
         self._active_category = cat
+        for c, btn in self._cat_btns.items():
+            active = c == cat
+            btn.configure(
+                fg_color="#0d9488" if active else "#1a2235",
+                hover_color="#0a7a70" if active else "#2a3245",
+                text_color="#ffffff" if active else "#94a3b8",
+            )
         self._refresh_results()
 
     def _refresh_results(self):
@@ -15127,13 +15147,22 @@ class CashierApp(ctk.CTk):
             ctk.CTkButton(ctrl, text="+", width=26, height=24,
                           fg_color="#1a2235", hover_color="#2a3245",
                           command=lambda i=idx: self._change_qty(i, 1)).pack(side="left")
-            ctk.CTkLabel(ctrl, text=f"× ₹{p['unit_price']:,.2f} = ₹{line_total:,.2f}",
+            ctk.CTkLabel(ctrl, text=f"× ₹{p['unit_price']:,.2f}",
                          font=ctk.CTkFont(size=10), text_color="#94a3b8").pack(side="left", padx=(8, 0))
+            # per-line breakdown
+            gst_rate = float(p.get("gst_rate") or 0)
+            line_gst  = round(line_total * gst_rate / 100, 2)
+            line_grand = round(line_total + line_gst, 2)
+            breakdown = ctk.CTkFrame(row, fg_color="transparent")
+            breakdown.grid(row=2, column=0, sticky="w", padx=8, pady=(0, 4))
+            ctk.CTkLabel(breakdown,
+                         text=f"Subtotal ₹{line_total:,.2f}  •  GST({gst_rate:g}%) ₹{line_gst:,.2f}  •  Total ₹{line_grand:,.2f}",
+                         font=ctk.CTkFont(size=9), text_color="#64748b").pack(side="left")
             ctk.CTkButton(row, text="✕", width=28, height=24,
                           fg_color="#7f1f1f", hover_color="#c0392b",
                           font=ctk.CTkFont(size=10),
                           command=lambda i=idx: self._remove_item(i)
-                          ).grid(row=0, column=1, rowspan=2, padx=6, pady=4)
+                          ).grid(row=0, column=1, rowspan=3, padx=6, pady=4)
         grand = round(subtotal + gst_total, 2)
         self._subtotal_val.configure(text=f"₹ {subtotal:,.2f}")
         self._gst_val.configure(text=f"₹ {gst_total:,.2f}")
@@ -15159,14 +15188,100 @@ class CashierApp(ctk.CTk):
         self._refresh_cart()
         self._clear_customer()
 
-    def _select_payment(self, mode: str):
-        self._payment_mode = mode
-        for m, btn in self._pay_btns.items():
-            active = m == mode
-            btn.configure(
-                fg_color="#0d9488" if active else "#1a2235",
-                hover_color="#0a7a70" if active else "#2a3245",
-                text_color="#ffffff" if active else "#94a3b8")
+    # ── Hold / Park a bill ───────────────────────────────────────────────────
+
+    def _hold_bill(self):
+        if not self._cart:
+            messagebox.showwarning("Empty Cart", "Nothing to hold.", parent=self)
+            return
+        import copy, datetime
+        label = f"Bill {len(self._held_bills) + 1}  –  {datetime.datetime.now().strftime('%H:%M')}"
+        self._held_bills.append({
+            "label":    label,
+            "cart":     copy.deepcopy(self._cart),
+            "customer": {
+                "phone":    self._phone_var.get(),
+                "cust_lbl": self._cust_lbl.cget("text"),
+                "client_id": getattr(self, "_selected_client", None) and self._selected_client.get("id"),
+            },
+        })
+        self._update_held_badge()
+        self._clear_cart()
+
+    def _update_held_badge(self):
+        n = len(self._held_bills)
+        self._held_badge.configure(
+            text=f"📋  Held ({n})",
+            fg_color="#b45309" if n else "#1e3a5f",
+            hover_color="#92400e" if n else "#2a4a6f",
+        )
+
+    def _show_held(self):
+        if not self._held_bills:
+            messagebox.showinfo("No Held Bills", "No bills are currently on hold.", parent=self)
+            return
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Held Bills")
+        dlg.geometry("460x360")
+        dlg.grab_set()
+        ctk.CTkLabel(dlg, text="Held Bills",
+                     font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color="#2dd4bf").pack(pady=(14, 6))
+        scroll = ctk.CTkScrollableFrame(dlg, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+
+        def _render():
+            for w in scroll.winfo_children():
+                w.destroy()
+            for idx, hb in enumerate(self._held_bills):
+                n_items = sum(e["qty"] for e in hb["cart"])
+                row = ctk.CTkFrame(scroll, fg_color="#111827", corner_radius=8)
+                row.pack(fill="x", pady=4)
+                row.grid_columnconfigure(0, weight=1)
+                ctk.CTkLabel(row, text=hb["label"],
+                             font=ctk.CTkFont(size=12, weight="bold"),
+                             text_color="#ecf0f1", anchor="w").grid(
+                                 row=0, column=0, sticky="w", padx=10, pady=(8, 2))
+                ctk.CTkLabel(row, text=f"{n_items} item(s)  •  {hb['customer']['cust_lbl']}",
+                             font=ctk.CTkFont(size=10), text_color="#64748b", anchor="w").grid(
+                                 row=1, column=0, sticky="w", padx=10, pady=(0, 8))
+                btns = ctk.CTkFrame(row, fg_color="transparent")
+                btns.grid(row=0, column=1, rowspan=2, padx=8, pady=4)
+                ctk.CTkButton(btns, text="Restore", width=72, height=28,
+                              fg_color="#0d9488", hover_color="#0a7a70",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda i=idx, d=dlg: self._restore_held(i, d)).pack(pady=(0, 4))
+                ctk.CTkButton(btns, text="Delete", width=72, height=28,
+                              fg_color="#7f1f1f", hover_color="#c0392b",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda i=idx, r=_render: self._delete_held(i, r)).pack()
+
+        _render()
+
+    def _restore_held(self, idx: int, dlg):
+        if self._cart:
+            if not messagebox.askyesno(
+                    "Replace Cart?",
+                    "Current cart will be replaced by the held bill. Continue?",
+                    parent=dlg):
+                return
+        hb = self._held_bills.pop(idx)
+        self._cart = hb["cart"]
+        # restore customer
+        self._phone_var.set(hb["customer"]["phone"])
+        self._cust_lbl.configure(text=hb["customer"]["cust_lbl"])
+        self._refresh_cart()
+        self._update_held_badge()
+        dlg.destroy()
+
+    def _delete_held(self, idx: int, re_render):
+        self._held_bills.pop(idx)
+        self._update_held_badge()
+        re_render()
+
+    def _select_payment(self, value: str):
+        # strip emoji prefix so _payment_mode stays "Cash" / "UPI" / "Card"
+        self._payment_mode = value.split()[-1]
 
     # ── Phase 4: status / polling / sync ──────────────────────────────────────
 
