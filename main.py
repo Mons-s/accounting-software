@@ -1633,57 +1633,142 @@ class BarcodeScanDialog(ctk.CTkToplevel):
 
 
 class ProductLabelDialog(ctk.CTkToplevel):
-    """Shows a QR code label for a product that can be saved as PNG."""
+    """Barcode label (Code128) with product name, SKU and price — preview, save, print."""
+
+    # Label size in pixels at 96 dpi (38 mm × 25 mm ≈ 144 × 94 px → scale 3×)
+    _W, _H = 432, 282   # canvas size for the label image
 
     def __init__(self, parent, product):
         super().__init__(parent)
         self.product = product
-        self.title(f"Label — {product['sku']}")
-        self.geometry("360x460")
+        self.title(f"Barcode Label — {product['sku']}")
+        self.geometry("480x420")
         self.resizable(False, False)
         self.grab_set()
-        self._qr_img = None
+        self._label_img = None   # PIL Image of the finished label
+        self._tmp_path  = None
         self._build()
+
+    # ── build ────────────────────────────────────────────────────────────────
 
     def _build(self):
         p = self.product
-        ctk.CTkLabel(self, text="🏷  Product Label / QR Code",
-                     font=ctk.CTkFont(size=14, weight="bold")).pack(pady=(16, 4))
+        ctk.CTkLabel(self, text="🏷  Barcode Label",
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(pady=(14, 6))
 
-        try:
-            import qrcode
-            qr = qrcode.QRCode(version=1, box_size=6, border=3)
-            qr.add_data(p["sku"])
-            qr.make(fit=True)
-            pil_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-            # Resize to 220×220 for display
-            pil_img_disp = pil_img.resize((220, 220))
-            from PIL import ImageDraw, ImageFont as _IF
-            self._qr_pil = pil_img  # full-res for saving
-            ctk_img = ctk.CTkImage(light_image=pil_img_disp, size=(220, 220))
-            ctk.CTkLabel(self, image=ctk_img, text="").pack(pady=(0, 4))
-        except ImportError:
-            ctk.CTkLabel(self, text="[qrcode library not installed]\nRun: pip install qrcode[pil]",
-                         text_color="#e74c3c", font=ctk.CTkFont(size=11)).pack(pady=20)
-            self._qr_pil = None
+        # preview canvas
+        self._preview_lbl = ctk.CTkLabel(self, text="Generating…", text_color="#94a3b8")
+        self._preview_lbl.pack(pady=(0, 8))
 
-        # Product info below the QR
         info = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=8)
-        info.pack(fill="x", padx=24, pady=(0, 8))
-        ctk.CTkLabel(info, text=p["name"][:35],
+        info.pack(fill="x", padx=28, pady=(0, 10))
+        ctk.CTkLabel(info, text=p["name"][:40],
                      font=ctk.CTkFont(size=12, weight="bold")).pack(pady=(6, 0))
         ctk.CTkLabel(info, text=f"SKU: {p['sku']}   |   ₹{p['unit_price']:,.2f}",
                      text_color="#95a5a6", font=ctk.CTkFont(size=11)).pack(pady=(0, 6))
 
+        # copies spinner
+        copies_row = ctk.CTkFrame(self, fg_color="transparent")
+        copies_row.pack(pady=(0, 8))
+        ctk.CTkLabel(copies_row, text="Copies:", font=ctk.CTkFont(size=11),
+                     text_color="#94a3b8").pack(side="left", padx=(0, 6))
+        self._copies_var = ctk.StringVar(value="1")
+        ctk.CTkEntry(copies_row, textvariable=self._copies_var, width=50,
+                     justify="center").pack(side="left")
+
         btns = ctk.CTkFrame(self, fg_color="transparent")
-        btns.pack(pady=(0, 12))
-        if self._qr_pil:
-            ctk.CTkButton(btns, text="💾 Save PNG", width=110,
-                          fg_color="#1a6a3a", hover_color="#238a4f",
-                          command=self._save_png).pack(side="left", padx=4)
-        ctk.CTkButton(btns, text="Close", width=90,
+        btns.pack(pady=(0, 14))
+        self._save_btn = ctk.CTkButton(btns, text="💾 Save PNG", width=110,
+                                       fg_color="#1a6a3a", hover_color="#238a4f",
+                                       state="disabled", command=self._save_png)
+        self._save_btn.pack(side="left", padx=4)
+        self._print_btn = ctk.CTkButton(btns, text="🖨 Print", width=90,
+                                        fg_color="#0d9488", hover_color="#0a7a70",
+                                        state="disabled", command=self._print_label)
+        self._print_btn.pack(side="left", padx=4)
+        ctk.CTkButton(btns, text="Close", width=80,
                       fg_color="#2c3e50", hover_color="#3d5166",
                       command=self.destroy).pack(side="left", padx=4)
+
+        # generate in background so the window opens instantly
+        self.after(50, self._generate)
+
+    # ── barcode generation ───────────────────────────────────────────────────
+
+    def _generate(self):
+        import io, tempfile
+        from PIL import Image, ImageDraw, ImageFont
+        import barcode
+        from barcode.writer import ImageWriter
+
+        p = self.product
+        sku = str(p["sku"]).strip() or "000000"
+
+        try:
+            # --- render barcode strip ---
+            buf = io.BytesIO()
+            bc_cls = barcode.get_barcode_class("code128")
+            bc = bc_cls(sku, writer=ImageWriter())
+            bc.write(buf, options={
+                "module_height": 15.0,
+                "module_width":  0.6,
+                "quiet_zone":    4.0,
+                "font_size":     8,
+                "text_distance": 2.0,
+                "write_text":    True,
+            })
+            buf.seek(0)
+            bc_img = Image.open(buf).convert("RGB")
+
+            # --- compose full label ---
+            W, H = self._W, self._H
+            label = Image.new("RGB", (W, H), "white")
+            draw  = ImageDraw.Draw(label)
+
+            # border
+            draw.rectangle([2, 2, W - 3, H - 3], outline="#cccccc", width=2)
+
+            # product name (truncate to fit)
+            name_text = p["name"][:36]
+            try:
+                font_name  = ImageFont.truetype("arial.ttf", 22)
+                font_small = ImageFont.truetype("arial.ttf", 17)
+                font_price = ImageFont.truetype("arialbd.ttf", 26)
+            except Exception:
+                font_name = font_small = font_price = ImageFont.load_default()
+
+            draw.text((W // 2, 14), name_text, fill="black",
+                      font=font_name, anchor="mt")
+
+            # paste barcode centred
+            bc_w = W - 40
+            bc_h = int(bc_img.height * bc_w / bc_img.width)
+            bc_img = bc_img.resize((bc_w, bc_h), Image.LANCZOS)
+            bc_y = 46
+            label.paste(bc_img, ((W - bc_w) // 2, bc_y))
+
+            # price below barcode
+            price_y = bc_y + bc_h + 6
+            draw.text((W // 2, price_y),
+                      f"₹ {p['unit_price']:,.2f}",
+                      fill="#0d6659", font=font_price, anchor="mt")
+
+            self._label_img = label
+
+            # show preview (scaled to fit dialog)
+            prev_w, prev_h = 400, int(H * 400 / W)
+            prev_img = label.resize((prev_w, prev_h), Image.LANCZOS)
+            ctk_prev = ctk.CTkImage(light_image=prev_img, size=(prev_w, prev_h))
+            self._preview_lbl.configure(image=ctk_prev, text="")
+            self._preview_lbl._image = ctk_prev  # keep reference
+
+            self._save_btn.configure(state="normal")
+            self._print_btn.configure(state="normal")
+
+        except Exception as e:
+            self._preview_lbl.configure(text=f"Error: {e}", text_color="#e74c3c")
+
+    # ── actions ──────────────────────────────────────────────────────────────
 
     def _save_png(self):
         import tkinter.filedialog as fd
@@ -1694,20 +1779,38 @@ class ProductLabelDialog(ctk.CTkToplevel):
         )
         if not fp:
             return
-        # Save with product info printed below QR (using Pillow)
         try:
-            from PIL import Image, ImageDraw
-            qr_img = self._qr_pil.resize((300, 300))
-            canvas = Image.new("RGB", (300, 380), "white")
-            canvas.paste(qr_img, (0, 0))
-            draw = ImageDraw.Draw(canvas)
-            draw.text((10, 310), self.product["name"][:40], fill="black")
-            draw.text((10, 330), f"SKU: {self.product['sku']}", fill="#333333")
-            draw.text((10, 350), f"Price: Rs.{self.product['unit_price']:,.2f}", fill="#333333")
-            canvas.save(fp)
-            messagebox.showinfo("Saved", f"Label saved:\n{fp}")
+            self._label_img.save(fp)
+            messagebox.showinfo("Saved", f"Label saved to:\n{fp}", parent=self)
         except Exception as e:
-            messagebox.showerror("Error", str(e))
+            messagebox.showerror("Error", str(e), parent=self)
+
+    def _print_label(self):
+        """Save to a temp file and open with the OS default image viewer for printing."""
+        import tempfile, os, subprocess
+        try:
+            copies = max(1, int(self._copies_var.get() or "1"))
+        except ValueError:
+            copies = 1
+        try:
+            tmp = tempfile.NamedTemporaryFile(
+                suffix=f"_label_{self.product['sku']}.png", delete=False)
+            tmp_path = tmp.name
+            tmp.close()
+            # stack copies vertically into one image for a single print job
+            from PIL import Image
+            imgs = [self._label_img] * copies
+            total_h = sum(i.height for i in imgs)
+            sheet = Image.new("RGB", (self._label_img.width, total_h), "white")
+            y = 0
+            for img in imgs:
+                sheet.paste(img, (0, y))
+                y += img.height
+            sheet.save(tmp_path)
+            # Windows: open with default viewer; user clicks Print from there
+            os.startfile(tmp_path, "print")
+        except Exception as e:
+            messagebox.showerror("Print Error", str(e), parent=self)
 
 
 # ── Stock Page ────────────────────────────────────────────────────────────────
@@ -14861,16 +14964,15 @@ class CashierApp(ctk.CTk):
 
         cart_hdr = ctk.CTkFrame(right, fg_color="transparent")
         cart_hdr.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
-        cart_hdr.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(cart_hdr, text="🛒  Cart",
-                     font=ctk.CTkFont(size=14, weight="bold"),
-                     text_color="#2dd4bf").grid(row=0, column=0, sticky="w")
         self._held_badge = ctk.CTkButton(
             cart_hdr, text="📋  Held (0)", height=26, width=100,
             fg_color="#1e3a5f", hover_color="#2a4a6f",
             font=ctk.CTkFont(size=11),
             command=self._show_held)
-        self._held_badge.grid(row=0, column=1, sticky="e")
+        self._held_badge.pack(side="right")
+        ctk.CTkLabel(cart_hdr, text="🛒  Cart",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#2dd4bf").pack(side="left")
 
         # ── customer lookup bar ──
         cust_bar = ctk.CTkFrame(right, fg_color="#111827", corner_radius=6)
