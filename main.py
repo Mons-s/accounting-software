@@ -14962,17 +14962,15 @@ class CashierApp(ctk.CTk):
         right.grid_rowconfigure(2, weight=1)
         right.grid_columnconfigure(0, weight=1)
 
-        cart_hdr = ctk.CTkFrame(right, fg_color="transparent")
-        cart_hdr.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+        ctk.CTkLabel(right, text="Cart",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#2dd4bf").grid(row=0, column=0, sticky="w", padx=(14, 0), pady=(12, 4))
         self._held_badge = ctk.CTkButton(
-            cart_hdr, text="📋  Held (0)", height=26, width=100,
+            right, text="Held (0)", height=26, width=90,
             fg_color="#1e3a5f", hover_color="#2a4a6f",
             font=ctk.CTkFont(size=11),
             command=self._show_held)
-        self._held_badge.pack(side="right")
-        ctk.CTkLabel(cart_hdr, text="🛒  Cart",
-                     font=ctk.CTkFont(size=14, weight="bold"),
-                     text_color="#2dd4bf").pack(side="left")
+        self._held_badge.grid(row=0, column=0, sticky="e", padx=(0, 14), pady=(12, 4))
 
         # ── customer lookup bar ──
         cust_bar = ctk.CTkFrame(right, fg_color="#111827", corner_radius=6)
@@ -15068,7 +15066,7 @@ class CashierApp(ctk.CTk):
         ctk.CTkButton(btn_row, text="🗑  Clear", width=90, height=36,
                       fg_color="#1a2235", hover_color="#2a3245",
                       command=self._clear_cart).pack(side="left", padx=(0, 4))
-        ctk.CTkButton(btn_row, text="⏸  Hold", width=84, height=36,
+        ctk.CTkButton(btn_row, text="Hold", width=84, height=36,
                       fg_color="#1e3a5f", hover_color="#2a4a6f",
                       command=self._hold_bill).pack(side="left", padx=(0, 8))
         ctk.CTkButton(btn_row, text="💾  Save Bill", height=36,
@@ -15313,7 +15311,7 @@ class CashierApp(ctk.CTk):
     def _update_held_badge(self):
         n = len(self._held_bills)
         self._held_badge.configure(
-            text=f"📋  Held ({n})",
+            text=f"Held ({n})",
             fg_color="#b45309" if n else "#1e3a5f",
             hover_color="#92400e" if n else "#2a4a6f",
         )
