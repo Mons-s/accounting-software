@@ -1328,8 +1328,9 @@ class DashboardPage(BasePage):
             for inv in overdue:
                 row = ctk.CTkFrame(scroll, fg_color="#2c0f0f", corner_radius=8)
                 row.pack(fill="x", pady=3)
-                days_over = (datetime.now().date() -
-                             datetime.strptime(inv["due_date"], "%Y-%m-%d").date()).days
+                _dd = inv["due_date"]
+                _dd = _dd if hasattr(_dd, "year") else datetime.strptime(_dd, "%Y-%m-%d").date()
+                days_over = (datetime.now().date() - _dd).days
                 ctk.CTkLabel(row, text=inv["invoice_number"],
                              font=ctk.CTkFont(size=11, weight="bold"),
                              text_color="#ecf0f1").pack(side="left", padx=10, pady=7)
@@ -2755,7 +2756,10 @@ class InvoicesPage(BasePage):
             for inv in invoices:
                 tax = inv["cgst_total"] + inv["sgst_total"] + inv["igst_total"]
                 sc_color = sc_map.get(inv["status"], "#95a5a6")
-                due = inv.get("due_date") or ""
+                due = inv.get("due_date")
+                if hasattr(due, "isoformat"):
+                    due = due.isoformat()
+                due = due or ""
                 is_overdue = (due and due < today_s
                               and inv["status"] not in ("Paid", "Cancelled", "Partially Paid"))
                 row_bg = "#2c0f0f" if is_overdue else "#16213e"
