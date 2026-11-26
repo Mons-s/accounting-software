@@ -271,6 +271,22 @@ def _seed_pg(conn):
             )
         except Exception:
             pass
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS product_batches (
+                    id               SERIAL PRIMARY KEY,
+                    product_id       INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    batch_number     TEXT NOT NULL DEFAULT '',
+                    manufacture_date TEXT DEFAULT '',
+                    expiry_date      TEXT NOT NULL DEFAULT '',
+                    quantity         REAL NOT NULL DEFAULT 0,
+                    purchase_price   REAL DEFAULT 0,
+                    purchase_id      INTEGER DEFAULT NULL,
+                    created_at       TEXT DEFAULT now()
+                )
+            """)
+        except Exception:
+            pass
         conn.commit()
     except Exception:
         conn.rollback()
@@ -762,6 +778,22 @@ def _migrate_db():
                 )
             """)
 
+        # Batch tracking with expiry dates
+        if "product_batches" not in tables:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS product_batches (
+                    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id       INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    batch_number     TEXT NOT NULL DEFAULT '',
+                    manufacture_date TEXT DEFAULT '',
+                    expiry_date      TEXT NOT NULL DEFAULT '',
+                    quantity         REAL NOT NULL DEFAULT 0,
+                    purchase_price   REAL DEFAULT 0,
+                    purchase_id      INTEGER DEFAULT NULL,
+                    created_at       TEXT DEFAULT (datetime('now'))
+                )
+            """)
+
         conn.commit()
 
     _seed_ledger_accounts()
@@ -1208,6 +1240,59 @@ def adjust_stock(product_id, delta):
             "UPDATE products SET stock_quantity = MAX(0, stock_quantity + ?) WHERE id=?",
             (delta, product_id),
         )
+        conn.commit()
+
+
+# ── Batch Tracking ────────────────────────────────────────────────────────────
+
+def add_product_batch(product_id, batch_number, expiry_date, quantity,
+                      purchase_price=0.0, purchase_id=None, manufacture_date=""):
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO product_batches
+                (product_id, batch_number, manufacture_date, expiry_date,
+                 quantity, purchase_price, purchase_id)
+            VALUES (?,?,?,?,?,?,?)
+        """, (product_id, batch_number or "", manufacture_date or "",
+              expiry_date, quantity, purchase_price, purchase_id))
+        conn.commit()
+
+
+def get_product_batches(product_id):
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT pb.*, p.name AS product_name
+            FROM product_batches pb
+            JOIN products p ON p.id = pb.product_id
+            WHERE pb.product_id = ?
+            ORDER BY pb.expiry_date ASC, pb.id ASC
+        """, (product_id,)).fetchall()
+
+
+def get_expiring_batches(days=30):
+    cutoff = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d")
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT pb.*, p.name AS product_name
+            FROM product_batches pb
+            JOIN products p ON p.id = pb.product_id
+            WHERE pb.expiry_date != ''
+              AND pb.expiry_date <= ?
+              AND pb.quantity > 0
+            ORDER BY pb.expiry_date ASC
+        """, (cutoff,)).fetchall()
+
+
+def update_batch_quantity(batch_id, new_qty):
+    with get_connection() as conn:
+        conn.execute("UPDATE product_batches SET quantity=? WHERE id=?",
+                     (new_qty, batch_id))
+        conn.commit()
+
+
+def delete_batch(batch_id):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM product_batches WHERE id=?", (batch_id,))
         conn.commit()
 
 
@@ -2384,6 +2469,22 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
                   it["gst_rate"], it["taxable_value"],
                   it.get("cgst_amt", 0), it.get("sgst_amt", 0), it.get("igst_amt", 0),
                   it["total_amt"]))
+
+            # Batch tracking: create batch entry when product_id + expiry provided
+            pid_b  = it.get("product_id")
+            expiry = (it.get("expiry_date") or "").strip()
+            if pid_b and expiry:
+                conn.execute("""
+                    INSERT INTO product_batches
+                        (product_id, batch_number, expiry_date, quantity,
+                         purchase_price, purchase_id)
+                    VALUES (?,?,?,?,?,?)
+                """, (pid_b, it.get("batch_number", ""), expiry,
+                      it["quantity"], it["unit_price"], purchase_id))
+                conn.execute(
+                    "UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?",
+                    (it["quantity"], pid_b)
+                )
 
         def acct(code):
             r = conn.execute("SELECT id FROM ledger_accounts WHERE code=?", (code,)).fetchone()

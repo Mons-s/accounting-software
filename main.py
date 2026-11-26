@@ -194,7 +194,23 @@ class App(ctk.CTk):
         self.current_page = self.pages[name]
         self.current_page.grid(row=0, column=0, sticky="nsew")
         self.sidebar.set_active(name)
-        self.current_page.refresh()
+        try:
+            self.current_page.refresh()
+        except Exception as _re:
+            import traceback as _tb2
+            _tb2.print_exc()
+            for w in self.current_page.winfo_children():
+                try: w.destroy()
+                except Exception: pass
+            ctk.CTkLabel(self.current_page,
+                         text=f"Error refreshing '{name}':",
+                         font=ctk.CTkFont(size=14, weight="bold"),
+                         text_color=COLORS["danger"]).pack(padx=24, pady=(24, 4), anchor="w")
+            ctk.CTkLabel(self.current_page,
+                         text=str(_re),
+                         font=ctk.CTkFont(size=12),
+                         text_color=COLORS["text_muted"],
+                         wraplength=800, justify="left").pack(padx=24, anchor="w")
 
     def refresh_current(self):
         if self.current_page:
@@ -1870,7 +1886,7 @@ class StockPage(BasePage):
         hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=6)
         hdr.pack(fill="x", padx=12, pady=(12, 2))
         cols = [("SKU", 110), ("Name", 220), ("Unit Price", 110), ("Stock", 90),
-                ("Threshold", 90), ("Unit", 70), ("Status", 90), ("Actions", 140)]
+                ("Threshold", 90), ("Unit", 70), ("Status", 90), ("Actions", 180)]
         for col, w in cols:
             ctk.CTkLabel(hdr, text=col, width=w,
                          font=ctk.CTkFont(size=11, weight="bold"),
@@ -1907,6 +1923,11 @@ class StockPage(BasePage):
                           fg_color="#0f3460", hover_color="#1a4a8a",
                           font=ctk.CTkFont(size=11),
                           command=lambda pid=p["id"]: self._edit_product_dialog(pid)
+                          ).pack(side="left", padx=2)
+            ctk.CTkButton(row, text="📋", width=36, height=26,
+                          fg_color="#1a4a4a", hover_color="#1e6060",
+                          font=ctk.CTkFont(size=11),
+                          command=lambda pp=dict(p): BatchManagementDialog(self, self.app, pp)
                           ).pack(side="left", padx=2)
             ctk.CTkButton(row, text="🏷", width=36, height=26,
                           fg_color="#4a235a", hover_color="#6c3483",
@@ -2065,6 +2086,35 @@ class AlertsPage(BasePage):
         toolbar.pack(fill="x", padx=24, pady=(0, 8))
         ctk.CTkButton(toolbar, text="✓ Mark All Read", fg_color="#0f3460",
                       command=self._mark_all_read).pack(side="left")
+
+        # ── Expiry Alerts section ─────────────────────────────────────────────
+        try:
+            expiring = db.get_expiring_batches(days=30)
+        except Exception:
+            expiring = []
+        if expiring:
+            exp_card = ctk.CTkFrame(self, fg_color="#2c1800", corner_radius=12)
+            exp_card.pack(fill="x", padx=24, pady=(0, 8))
+            ctk.CTkLabel(exp_card,
+                         text="⏰  Expiry Alerts — batches expiring within 30 days",
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color="#f39c12").pack(anchor="w", padx=16, pady=(10, 4))
+            today_str = __import__("datetime").date.today().isoformat()
+            for b in expiring:
+                expired = b["expiry_date"] < today_str
+                color   = "#e74c3c" if expired else "#f39c12"
+                label   = "EXPIRED" if expired else f"exp {b['expiry_date']}"
+                ctk.CTkLabel(exp_card,
+                             text=f"  • {b['product_name']}  |  Batch: {b['batch_number'] or 'N/A'}"
+                                  f"  |  Qty: {b['quantity']}  |  [{label}]",
+                             font=ctk.CTkFont(size=11),
+                             text_color=color).pack(anchor="w", padx=16, pady=1)
+            ctk.CTkButton(exp_card, text="Manage Batches →", width=140, height=26,
+                          fg_color="transparent", border_width=1, border_color="#f39c12",
+                          text_color="#f39c12", hover_color="#2c2200",
+                          font=ctk.CTkFont(size=11),
+                          command=lambda: self.app.show_page("stock")
+                          ).pack(anchor="w", padx=16, pady=(4, 10))
 
         alerts = db.get_unread_alerts()
         self.app.sidebar.update_alert_badge(len(alerts))
@@ -4908,6 +4958,9 @@ class InvoiceDialog(ctk.CTkToplevel):
         ctk.CTkButton(btn_row, text="Save + PDF", width=120,
                       fg_color="#0f3460", hover_color="#1a4a8a",
                       command=lambda: self._save(gen_pdf=True, status="Draft")).pack(side="right", padx=6)
+        ctk.CTkButton(btn_row, text="📱 Save + WA", width=120,
+                      fg_color="#075e54", hover_color="#128c7e",
+                      command=lambda: self._save(gen_pdf=False, status="Sent", open_whatsapp=True)).pack(side="right", padx=6)
         ctk.CTkButton(btn_row, text="Save & Send", width=120,
                       fg_color="#2355c2", hover_color="#1a4a8a",
                       command=lambda: self._save(gen_pdf=False, status="Sent")).pack(side="right", padx=0)
@@ -5057,7 +5110,7 @@ class InvoiceDialog(ctk.CTkToplevel):
 
     # ── save ──────────────────────────────────────────────────────────────────
 
-    def _save(self, gen_pdf=False, status="Draft"):
+    def _save(self, gen_pdf=False, status="Draft", open_whatsapp=False):
         invoice_number = self.inv_num.get().strip()
         client_name    = self.client_var.get().strip()
         inv_date       = self.inv_date.get().strip()
@@ -5131,10 +5184,16 @@ class InvoiceDialog(ctk.CTkToplevel):
             except Exception as e:
                 messagebox.showerror("PDF Error", f"Invoice saved but PDF failed:\n{e}")
         else:
-            messagebox.showinfo("Saved", f"Invoice {invoice_number} saved as {status}.")
+            if not open_whatsapp:
+                messagebox.showinfo("Saved", f"Invoice {invoice_number} saved as {status}.")
 
         self.app.refresh_current()
-        self.destroy()
+        if open_whatsapp:
+            _parent = self.master
+            self.destroy()
+            WhatsAppShareDialog(_parent, inv_id)
+        else:
+            self.destroy()
 
 
 # ── Settings Page ──────────────────────────────────────────────────────────────
@@ -6589,9 +6648,12 @@ class PurchaseDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.app   = app
         self.title("New Purchase / Bill")
-        self.geometry("680x680")
+        self.geometry("920x740")
         self.grab_set()
         self.items = []  # list of dicts with entry widgets
+        prods = db.get_all_products()
+        self._prod_names = ["— No Product —"] + [p["name"] for p in prods]
+        self._prod_map   = {p["name"]: p for p in prods}
         self._build()
 
     def _build(self):
@@ -6673,10 +6735,11 @@ class PurchaseDialog(ctk.CTkToplevel):
         # Header row
         hdr = ctk.CTkFrame(items_outer, fg_color="#0f3460", corner_radius=0)
         hdr.pack(fill="x", padx=8, pady=(8, 0))
-        for col, w in [("Description", 220), ("Qty", 60), ("Unit Price", 90),
-                       ("GST %", 70), ("Amount", 90), ("", 32)]:
+        for col, w in [("Product", 155), ("Description", 130), ("Batch #", 72),
+                       ("Expiry Date", 95), ("Qty", 52), ("Unit Price", 80),
+                       ("GST %", 62), ("Amount", 80), ("", 28)]:
             ctk.CTkLabel(hdr, text=col, width=w, font=ctk.CTkFont(size=10, weight="bold"),
-                         text_color="#bdc3c7", anchor="w").pack(side="left", padx=4, pady=5)
+                         text_color="#bdc3c7", anchor="w").pack(side="left", padx=3, pady=5)
 
         self._items_frame = ctk.CTkScrollableFrame(items_outer, fg_color="transparent", height=160)
         self._items_frame.pack(fill="both", expand=True, padx=8, pady=(2, 4))
@@ -6716,24 +6779,45 @@ class PurchaseDialog(ctk.CTkToplevel):
     def _add_item_row(self):
         row = ctk.CTkFrame(self._items_frame, fg_color="transparent")
         row.pack(fill="x", pady=1)
-        desc  = ctk.CTkEntry(row, width=220, height=28, placeholder_text="Description")
-        qty   = ctk.CTkEntry(row, width=60,  height=28, placeholder_text="1")
-        price = ctk.CTkEntry(row, width=90,  height=28, placeholder_text="0.00")
-        gst_v = ctk.StringVar(value="18")
-        gst   = ctk.CTkComboBox(row, values=self.GST_RATES, variable=gst_v, width=70, height=28)
-        amt_l = ctk.CTkLabel(row, text="₹ 0.00", width=90, font=ctk.CTkFont(size=11),
-                              text_color="#2ecc71", anchor="e")
-        rem   = ctk.CTkButton(row, text="✕", width=30, height=28,
-                               fg_color="transparent", hover_color="#7f1f1f",
-                               font=ctk.CTkFont(size=10))
 
-        for w in (desc, qty, price, gst, amt_l, rem):
+        prod_v = ctk.StringVar(value="— No Product —")
+        prod   = ctk.CTkComboBox(row, values=self._prod_names, variable=prod_v,
+                                  width=155, height=28)
+        desc   = ctk.CTkEntry(row, width=130, height=28, placeholder_text="Description")
+        batch  = ctk.CTkEntry(row, width=72,  height=28, placeholder_text="Batch#")
+        expiry = ctk.CTkEntry(row, width=95,  height=28, placeholder_text="YYYY-MM-DD")
+        qty    = ctk.CTkEntry(row, width=52,  height=28, placeholder_text="1")
+        price  = ctk.CTkEntry(row, width=80,  height=28, placeholder_text="0.00")
+        gst_v  = ctk.StringVar(value="18")
+        gst    = ctk.CTkComboBox(row, values=self.GST_RATES, variable=gst_v, width=62, height=28)
+        amt_l  = ctk.CTkLabel(row, text="₹ 0.00", width=80, font=ctk.CTkFont(size=11),
+                               text_color="#2ecc71", anchor="e")
+        rem    = ctk.CTkButton(row, text="✕", width=28, height=28,
+                                fg_color="transparent", hover_color="#7f1f1f",
+                                font=ctk.CTkFont(size=10))
+
+        for w in (prod, desc, batch, expiry, qty, price, gst, amt_l, rem):
             w.pack(side="left", padx=3)
 
-        item = {"frame": row, "desc": desc, "qty": qty, "price": price,
+        item = {"frame": row, "prod_v": prod_v, "desc": desc, "batch": batch,
+                "expiry": expiry, "qty": qty, "price": price,
                 "gst_v": gst_v, "amt_l": amt_l}
         self.items.append(item)
         rem.configure(command=lambda it=item: self._remove_item_row(it))
+
+        def _on_product_select(*_):
+            pname = prod_v.get()
+            p = self._prod_map.get(pname)
+            if p:
+                if not desc.get().strip():
+                    desc.delete(0, "end")
+                    desc.insert(0, pname)
+                price.delete(0, "end")
+                price.insert(0, str(p.get("cost_price") or p.get("unit_price") or ""))
+                gst_v.set(str(int(p.get("gst_rate") or 18)))
+            self._recalc()
+
+        prod_v.trace_add("write", _on_product_select)
 
         for w in (qty, price):
             w.bind("<KeyRelease>", lambda e: self._recalc())
@@ -6791,7 +6875,11 @@ class PurchaseDialog(ctk.CTkToplevel):
         rows = []
         supply = self._supply_var.get()
         for it in self.items:
+            prod_name = it["prod_v"].get()
             desc  = it["desc"].get().strip()
+            # Use product name as description if desc is empty but product is selected
+            if not desc and prod_name != "— No Product —":
+                desc = prod_name
             if not desc:
                 continue
             try:
@@ -6808,11 +6896,15 @@ class PurchaseDialog(ctk.CTkToplevel):
                 cgst = sgst = round(gst_amt / 2, 2)
             else:
                 igst = gst_amt
+            p = self._prod_map.get(prod_name)
             rows.append({
                 "description": desc, "quantity": qty, "unit_price": price,
                 "gst_rate": gst_r, "taxable_value": taxable, "gst_amt": gst_amt,
                 "cgst_amt": cgst, "sgst_amt": sgst, "igst_amt": igst,
                 "total_amt": round(taxable + gst_amt, 2),
+                "product_id":   p["id"] if p else None,
+                "batch_number": it["batch"].get().strip(),
+                "expiry_date":  it["expiry"].get().strip(),
             })
 
         if not rows:
@@ -6837,6 +6929,147 @@ class PurchaseDialog(ctk.CTkToplevel):
         messagebox.showinfo("Saved", "Purchase bill saved successfully!")
         self.app.refresh_current()
         self.destroy()
+
+
+class BatchManagementDialog(ctk.CTkToplevel):
+    """View, add, and delete batch records for one product."""
+
+    def __init__(self, parent, app, product):
+        super().__init__(parent)
+        self.app     = app
+        self.product = product
+        self.title(f"Batch Tracking — {product['name']}")
+        self.geometry("700x540")
+        self.grab_set()
+        self._build()
+
+    def _build(self):
+        ctk.CTkLabel(self, text=f"Batches: {self.product['name']}",
+                     font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color="#ecf0f1").pack(padx=20, pady=(14, 2), anchor="w")
+        ctk.CTkLabel(self, text="FEFO order (First Expiry, First Out). Red = expired. Orange = ≤30 days.",
+                     font=ctk.CTkFont(size=10), text_color="#95a5a6"
+                     ).pack(padx=20, pady=(0, 8), anchor="w")
+
+        # ── Existing batches ──────────────────────────────────────────────────
+        list_frame = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        list_frame.pack(fill="both", expand=True, padx=20, pady=(0, 8))
+
+        hdr = ctk.CTkFrame(list_frame, fg_color="#0f3460", corner_radius=0)
+        hdr.pack(fill="x", padx=8, pady=(8, 0))
+        for col, w in [("Batch #", 110), ("Mfg Date", 100), ("Expiry Date", 110),
+                       ("Qty", 80), ("Cost", 90), ("Status", 90), ("", 60)]:
+            ctk.CTkLabel(hdr, text=col, width=w, font=ctk.CTkFont(size=10, weight="bold"),
+                         text_color="#bdc3c7", anchor="w").pack(side="left", padx=4, pady=5)
+
+        self._scroll = ctk.CTkScrollableFrame(list_frame, fg_color="transparent", height=220)
+        self._scroll.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+        self._refresh_list()
+
+        # ── Add new batch ─────────────────────────────────────────────────────
+        add_frame = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        add_frame.pack(fill="x", padx=20, pady=(0, 8))
+        ctk.CTkLabel(add_frame, text="Add New Batch",
+                     font=ctk.CTkFont(size=11, weight="bold"),
+                     text_color="#3498db").pack(anchor="w", padx=12, pady=(8, 4))
+
+        fields_row = ctk.CTkFrame(add_frame, fg_color="transparent")
+        fields_row.pack(fill="x", padx=12, pady=(0, 8))
+
+        def lbl_entry(parent, label, placeholder, width):
+            ctk.CTkLabel(parent, text=label, font=ctk.CTkFont(size=10),
+                         text_color="#95a5a6").pack(side="left", padx=(0, 2))
+            e = ctk.CTkEntry(parent, width=width, height=28, placeholder_text=placeholder)
+            e.pack(side="left", padx=(0, 10))
+            return e
+
+        self._nb = lbl_entry(fields_row, "Batch#",   "e.g. B001",     90)
+        self._nd = lbl_entry(fields_row, "Mfg Date", "YYYY-MM-DD",    95)
+        self._ne = lbl_entry(fields_row, "Expiry *",  "YYYY-MM-DD",    95)
+        self._nq = lbl_entry(fields_row, "Qty *",     "1",             60)
+        self._nc = lbl_entry(fields_row, "Cost/Unit", "0.00",          75)
+
+        ctk.CTkButton(fields_row, text="Add Batch", width=90, height=28,
+                      fg_color="#2ecc71", hover_color="#27ae60",
+                      text_color="#000", font=ctk.CTkFont(size=11),
+                      command=self._add_batch).pack(side="left")
+
+        # ── Close ─────────────────────────────────────────────────────────────
+        ctk.CTkButton(self, text="Close", fg_color="#2c3e50", hover_color="#34495e",
+                      command=self.destroy).pack(side="right", padx=20, pady=(0, 14))
+
+    def _refresh_list(self):
+        for w in self._scroll.winfo_children():
+            w.destroy()
+        today = __import__("datetime").date.today().isoformat()
+        batches = db.get_product_batches(self.product["id"])
+        if not batches:
+            ctk.CTkLabel(self._scroll, text="No batches recorded yet.",
+                         text_color="#95a5a6", font=ctk.CTkFont(size=11)
+                         ).pack(pady=16)
+            return
+        for b in batches:
+            exp = b["expiry_date"] or ""
+            if not exp:
+                status, color = "No expiry", "#95a5a6"
+            elif exp < today:
+                status, color = "EXPIRED", "#e74c3c"
+            elif exp <= (__import__("datetime").date.today() +
+                         __import__("datetime").timedelta(days=30)).isoformat():
+                status, color = "< 30 days", "#e67e22"
+            elif exp <= (__import__("datetime").date.today() +
+                         __import__("datetime").timedelta(days=90)).isoformat():
+                status, color = "< 90 days", "#f1c40f"
+            else:
+                status, color = "OK", "#2ecc71"
+
+            row = ctk.CTkFrame(self._scroll, fg_color="transparent")
+            row.pack(fill="x", pady=1)
+            for val, w in [(b["batch_number"] or "—", 110),
+                           (b["manufacture_date"] or "—", 100),
+                           (exp or "—", 110),
+                           (str(b["quantity"]), 80),
+                           (f"₹{b['purchase_price']:,.2f}", 90)]:
+                ctk.CTkLabel(row, text=val, width=w, font=ctk.CTkFont(size=11),
+                             text_color="#ecf0f1", anchor="w").pack(side="left", padx=4)
+            ctk.CTkLabel(row, text=status, width=90, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=color, anchor="w").pack(side="left", padx=4)
+            ctk.CTkButton(row, text="Delete", width=56, height=24,
+                          fg_color="#7f1f1f", hover_color="#c0392b",
+                          font=ctk.CTkFont(size=10),
+                          command=lambda bid=b["id"]: self._delete_batch(bid)
+                          ).pack(side="left", padx=4)
+
+    def _add_batch(self):
+        expiry = self._ne.get().strip()
+        qty_s  = self._nq.get().strip()
+        if not expiry or not qty_s:
+            messagebox.showerror("Error", "Expiry date and quantity are required.")
+            return
+        try:
+            qty  = float(qty_s)
+            cost = float(self._nc.get().strip() or "0")
+        except ValueError:
+            messagebox.showerror("Error", "Qty and Cost must be numbers.")
+            return
+        db.add_product_batch(
+            product_id=self.product["id"],
+            batch_number=self._nb.get().strip(),
+            expiry_date=expiry,
+            quantity=qty,
+            purchase_price=cost,
+            manufacture_date=self._nd.get().strip(),
+        )
+        db.adjust_stock(self.product["id"], qty)
+        for e in (self._nb, self._nd, self._ne, self._nq, self._nc):
+            e.delete(0, "end")
+        self._refresh_list()
+
+    def _delete_batch(self, batch_id):
+        if not messagebox.askyesno("Delete", "Remove this batch record?"):
+            return
+        db.delete_batch(batch_id)
+        self._refresh_list()
 
 
 class PurchasePaymentDialog(ctk.CTkToplevel):
@@ -8459,7 +8692,7 @@ class PLReportPage(BasePage):
 
         def line_row(name, amount, color="#ecf0f1", bold=False, indent=True):
             row = ctk.CTkFrame(self._report_area, fg_color="transparent")
-            row.pack(fill="x", padx=(40 if indent else 20), pady=1)
+            row.pack(fill="x", padx=((40 if indent else 20), 20), pady=1)
             ctk.CTkLabel(row, text=name,
                          font=ctk.CTkFont(size=11, weight="bold" if bold else "normal"),
                          text_color=color).pack(side="left")
@@ -8735,7 +8968,7 @@ class BalanceSheetPage(BasePage):
         self._area.pack(fill="both", expand=True, padx=24, pady=(0, 24))
         ctk.CTkLabel(self._area,
                      text="Enter a date and click 'Generate'",
-                     text_color="#555", font=ctk.CTkFont(size=13)).pack(pady=40)
+                     text_color=COLORS["text_dim"], font=ctk.CTkFont(size=13)).pack(pady=40)
 
     def _generate(self):
         for w in self._area.winfo_children():
@@ -9133,7 +9366,7 @@ class TrialBalancePage(BasePage):
         self._area.pack(fill="both", expand=True, padx=24, pady=(0, 24))
         ctk.CTkLabel(self._area,
                      text="Enter a date and click 'Generate'",
-                     text_color="#555", font=ctk.CTkFont(size=13)).pack(pady=40)
+                     text_color=COLORS["text_dim"], font=ctk.CTkFont(size=13)).pack(pady=40)
 
     def _generate(self):
         for w in self._area.winfo_children():
@@ -9682,7 +9915,7 @@ class StockValuationPage(BasePage):
         # Totals row
         tot = ctk.CTkFrame(self._area, fg_color="#0f3460", corner_radius=4)
         tot.pack(fill="x", pady=(4, 0))
-        ctk.CTkLabel(tot, text="TOTAL", width=100+200+80+60+60+90+90, anchor="w",
+        ctk.CTkLabel(tot, text="TOTAL", width=100+200+80+60+60+90+90+(7-1)*8, anchor="w",
                      font=ctk.CTkFont(size=11, weight="bold"), text_color="#ecf0f1").pack(side="left", padx=4, pady=5)
         ctk.CTkLabel(tot, text=f"₹{data['total_cost_value']:,.0f}", width=110, anchor="e",
                      font=ctk.CTkFont(size=11, weight="bold"), text_color="#3498db").pack(side="left", padx=4)
@@ -10371,7 +10604,7 @@ class DebtorsAgingPage(BasePage):
         self._area.pack(fill="both", expand=True, padx=24, pady=(0, 24))
         ctk.CTkLabel(self._area,
                      text="Enter a date and click 'Generate'",
-                     text_color="#555", font=ctk.CTkFont(size=13)).pack(pady=40)
+                     text_color=COLORS["text_dim"], font=ctk.CTkFont(size=13)).pack(pady=40)
 
     def _generate(self):
         for w in self._area.winfo_children():
@@ -11227,8 +11460,9 @@ class BankReconciliationPage(BasePage):
                           fg_color=fg, hover_color=hov, command=cmd).pack(side="left", padx=2)
 
         # ── two-panel main area ────────────────────────────────────────────────
-        self._main = ctk.CTkFrame(self, fg_color="transparent")
-        self._main.pack(fill="both", expand=True, padx=24, pady=(0, 6))
+        self._main = ctk.CTkFrame(self, fg_color="transparent", height=300)
+        self._main.pack(fill="x", padx=24, pady=(0, 6))
+        self._main.pack_propagate(False)
         self._main.columnconfigure(0, weight=1)
         self._main.columnconfigure(1, weight=1)
         self._main.rowconfigure(0, weight=1)
@@ -13638,7 +13872,7 @@ class PayrollPage(BasePage):
         kpis = [
             ("Total Employees", str(summary.get("total", 0)), COLORS["accent"]),
             ("Active", str(summary.get("active", 0)), COLORS["success"]),
-            ("Monthly CTC", f"₹{summary.get('monthly_ctc', 0):,.0f}", "#8e44ad"),
+            ("Monthly CTC", f"₹{summary.get('monthly_ctc') or 0:,.0f}", "#8e44ad"),
         ]
         for i in range(3):
             kpi_row.columnconfigure(i, weight=1)
@@ -13687,12 +13921,12 @@ class PayrollPage(BasePage):
             return
 
         for e in emps:
-            gross = e["basic"] + e["hra"] + e["da"] + e["special_allowance"] + e["other_allowance"]
+            gross = (e["basic"] or 0) + (e["hra"] or 0) + (e["da"] or 0) + (e["special_allowance"] or 0) + (e["other_allowance"] or 0)
             row = ctk.CTkFrame(self._emp_scroll, fg_color=COLORS["card_bg"], corner_radius=4)
             row.pack(fill="x", pady=1)
             vals = [
                 e["emp_code"], e["name"], e.get("designation", ""), e.get("department", ""),
-                f"₹{e['basic']:,.0f}", f"₹{gross:,.0f}",
+                f"₹{e['basic'] or 0:,.0f}", f"₹{gross:,.0f}",
                 "✓" if e["pf_applicable"] else "–",
                 "✓" if e["esi_applicable"] else "–",
                 e["status"],
@@ -13762,10 +13996,10 @@ class PayrollPage(BasePage):
                           "Draft": COLORS["text_dim"]}.get(r["status"], COLORS["text_dim"])
             vals = [
                 r["emp_code"], r["name"], r.get("department", ""),
-                f"{r['present_days']:.0f}/{r['working_days']:.0f}",
-                f"₹{r['gross_earnings']:,.0f}",
-                f"₹{r['total_deductions']:,.0f}",
-                f"₹{r['net_pay']:,.0f}",
+                f"{r['present_days'] or 0:.0f}/{r['working_days'] or 0:.0f}",
+                f"₹{r['gross_earnings'] or 0:,.0f}",
+                f"₹{r['total_deductions'] or 0:,.0f}",
+                f"₹{r['net_pay'] or 0:,.0f}",
                 r["status"],
             ]
             vcolors = [COLORS["text"]] * len(vals)
@@ -13783,7 +14017,7 @@ class PayrollPage(BasePage):
                 ctk.CTkButton(act, text="Mark Paid", width=68, height=24, fg_color=COLORS["success"],
                               hover_color="#27ae60", font=ctk.CTkFont(size=10),
                               command=lambda x=rid: self._mark_paid(x)).pack(side="left", padx=2)
-            total_net += r["net_pay"]
+            total_net += r["net_pay"] or 0
 
         # Total row
         tot = ctk.CTkFrame(self._reg_scroll, fg_color="#1a3a5c", corner_radius=4)
