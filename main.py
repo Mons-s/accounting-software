@@ -155,6 +155,7 @@ class App(ctk.CTk):
                 "ledger": LedgerPage,
                 "reports": PLReportPage,
                 "sales_summary": SalesSummaryPage,
+                "item_movement": ItemMovementPage,
                 "balance_sheet": BalanceSheetPage,
                 "trial_balance": TrialBalancePage,
                 "cash_flow": CashFlowPage,
@@ -588,6 +589,7 @@ class Sidebar(ctk.CTkFrame):
         ("ledger",         "≡  Ledger"),
         ("reports",        "◈  Reports"),
         ("sales_summary",  "◈  Sales Summary"),
+        ("item_movement",  "⇅  Item Movement"),
         ("balance_sheet",  "▦  Balance Sheet"),
         ("trial_balance",  "⊟  Trial Balance"),
         ("cash_flow",      "◈  Cash Flow"),
@@ -606,7 +608,7 @@ class Sidebar(ctk.CTkFrame):
         ("SALES",   ["invoices", "payments", "purchases", "cdn", "tds"]),
         ("FINANCE", ["advances", "cheques", "expenses", "ledger"]),
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
-        ("REPORTS", ["reports", "sales_summary", "balance_sheet", "trial_balance",
+        ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
                      "cash_flow", "client_ledger", "aging", "gst_reports",
                      "bank_recon", "day_book"]),
         ("OTHER",   ["reminders", "alerts", "shifts", "settings"]),
@@ -8113,6 +8115,214 @@ class SalesSummaryPage(BasePage):
         import report_export as rex
         rex.export_sales_summary_csv(self._last_data, fp)
         messagebox.showinfo("Exported", f"CSV saved:\n{fp}")
+
+
+# ── Item Movement (Fast / Slow) Report ───────────────────────────────────────
+
+class ItemMovementPage(BasePage):
+    _BADGE_CFG = {
+        "fast":   ("#065f46", "#6ee7b7", "Fast"),
+        "normal": ("#1e3a5f", "#93c5fd", "Normal"),
+        "slow":   ("#713f12", "#fde68a", "Slow"),
+        "dead":   ("#4a0404", "#fca5a5", "Dead Stock"),
+    }
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._filter = "all"
+
+    def refresh(self):
+        for w in self.winfo_children():
+            w.destroy()
+        self._header("Item Movement", "Fast / Slow / Dead-stock analysis by sales volume")
+
+        # ── controls ──
+        ctrl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        ctrl.pack(fill="x", padx=24, pady=(0, 4))
+        inner = ctk.CTkFrame(ctrl, fg_color="transparent")
+        inner.pack(padx=16, pady=(12, 4))
+
+        today = datetime.now()
+        from_def = (today - timedelta(days=29)).strftime("%Y-%m-%d")
+        to_def   = today.strftime("%Y-%m-%d")
+
+        ctk.CTkLabel(inner, text="From:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(side="left", padx=(0, 4))
+        self._from = ctk.CTkEntry(inner, width=120)
+        self._from.insert(0, from_def)
+        self._from.pack(side="left", padx=(0, 12))
+
+        ctk.CTkLabel(inner, text="To:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(side="left", padx=(0, 4))
+        self._to = ctk.CTkEntry(inner, width=120)
+        self._to.insert(0, to_def)
+        self._to.pack(side="left", padx=(0, 12))
+
+        ctk.CTkButton(inner, text="Generate", width=120, height=36,
+                      fg_color="#0f3460", hover_color="#1a4a8a",
+                      command=self._generate).pack(side="left")
+
+        pr = ctk.CTkFrame(ctrl, fg_color="transparent")
+        pr.pack(padx=16, pady=(0, 10), anchor="w")
+        ctk.CTkLabel(pr, text="Quick:", text_color="#555",
+                     font=ctk.CTkFont(size=10)).pack(side="left", padx=(0, 6))
+        for lbl, days in [("Today", 0), ("Last 7 Days", 6),
+                          ("This Month", None), ("Last 30 Days", 29),
+                          ("This Quarter", 89), ("This Year", None)]:
+            ctk.CTkButton(pr, text=lbl, width=84, height=22,
+                          fg_color="#1e3a5f", hover_color="#2a4a7f",
+                          font=ctk.CTkFont(size=10),
+                          command=lambda d=days, l=lbl: self._preset(l, d)
+                          ).pack(side="left", padx=(0, 4))
+
+        # ── filter tabs ──
+        self._tab_row = ctk.CTkFrame(self, fg_color="transparent")
+        self._tab_row.pack(fill="x", padx=24, pady=(8, 0))
+        self._tab_btns = {}
+        for key, label in [("all", "All Items"), ("fast", "Fast Moving"),
+                            ("slow", "Slow Moving"), ("dead", "Dead Stock")]:
+            b = ctk.CTkButton(self._tab_row, text=label, height=28,
+                              fg_color="#0d9488" if key == self._filter else "#1a2235",
+                              hover_color="#0a7a70" if key == self._filter else "#2a3245",
+                              text_color="#fff", font=ctk.CTkFont(size=11),
+                              corner_radius=14,
+                              command=lambda k=key: self._set_filter(k))
+            b.pack(side="left", padx=(0, 6))
+            self._tab_btns[key] = b
+
+        # ── kpi bar (populated after generate) ──
+        self._kpi_row = ctk.CTkFrame(self, fg_color="transparent")
+        self._kpi_row.pack(fill="x", padx=24, pady=(10, 0))
+
+        # ── results area ──
+        self._area = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self._area.pack(fill="both", expand=True, padx=24, pady=(8, 24))
+        self._area.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(self._area, text="Select a date range and click 'Generate'",
+                     text_color="#555", font=ctk.CTkFont(size=13)).pack(pady=40)
+        self._data = None
+
+    def _preset(self, label, days):
+        today = datetime.now()
+        if label == "Today":
+            f = t = today.strftime("%Y-%m-%d")
+        elif label == "This Month":
+            f = today.replace(day=1).strftime("%Y-%m-%d")
+            t = today.strftime("%Y-%m-%d")
+        elif label == "This Year":
+            f = f"{today.year}-01-01"
+            t = today.strftime("%Y-%m-%d")
+        else:
+            f = (today - timedelta(days=days)).strftime("%Y-%m-%d")
+            t = today.strftime("%Y-%m-%d")
+        self._from.delete(0, "end"); self._from.insert(0, f)
+        self._to.delete(0, "end");   self._to.insert(0, t)
+        self._generate()
+
+    def _generate(self):
+        f, t = self._from.get().strip(), self._to.get().strip()
+        if not f or not t:
+            messagebox.showerror("Error", "Enter both dates.", parent=self)
+            return
+        self._data = db.get_item_movement(f, t)
+        self._render()
+
+    def _set_filter(self, key):
+        self._filter = key
+        for k, btn in self._tab_btns.items():
+            active = k == key
+            btn.configure(fg_color="#0d9488" if active else "#1a2235",
+                          hover_color="#0a7a70" if active else "#2a3245")
+        if self._data:
+            self._render()
+
+    def _render(self):
+        d = self._data
+        if not d:
+            return
+
+        # KPI bar
+        for w in self._kpi_row.winfo_children():
+            w.destroy()
+        for label, value, color in [
+            (f"{d['total_items']} items sold",    "", "#2dd4bf"),
+            (f"{d['fast_count']} fast moving",    "", "#6ee7b7"),
+            (f"{d['slow_count']} slow moving",    "", "#fde68a"),
+            (f"{d['dead_count']} dead stock",     "", "#fca5a5"),
+        ]:
+            kf = ctk.CTkFrame(self._kpi_row, fg_color="#16213e", corner_radius=8)
+            kf.pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(kf, text=label, font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=color).pack(padx=14, pady=8)
+
+        # Rows to show
+        rows = list(d["sold"])
+        if self._filter == "fast":
+            rows = [r for r in rows if r["badge"] == "fast"]
+        elif self._filter == "slow":
+            rows = [r for r in rows if r["badge"] == "slow"]
+        elif self._filter == "dead":
+            rows = []
+        if self._filter in ("all", "dead"):
+            rows += list(d["dead"])
+
+        # table
+        for w in self._area.winfo_children():
+            w.destroy()
+
+        if not rows:
+            ctk.CTkLabel(self._area, text="No items match this filter.",
+                         text_color="#555", font=ctk.CTkFont(size=13)).pack(pady=40)
+            return
+
+        # Header row
+        hdr = ctk.CTkFrame(self._area, fg_color="#0f1e38", corner_radius=6)
+        hdr.pack(fill="x", pady=(0, 2))
+        for col, w, anchor in [
+            ("#",         32,  "center"),
+            ("Product",  220,  "w"),
+            ("Category",  90,  "w"),
+            ("Qty Sold",  80,  "e"),
+            ("Revenue",   96,  "e"),
+            ("Invoices",  72,  "center"),
+            ("In Stock",  72,  "center"),
+            ("Status",    80,  "center"),
+        ]:
+            ctk.CTkLabel(hdr, text=col, width=w, anchor=anchor,
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#94a3b8").pack(side="left", padx=4, pady=6)
+
+        for i, r in enumerate(rows):
+            bg = "#0d1424" if i % 2 == 0 else "#111827"
+            row_f = ctk.CTkFrame(self._area, fg_color=bg, corner_radius=4)
+            row_f.pack(fill="x", pady=1)
+
+            badge_key = r.get("badge", "normal")
+            bg_b, fg_b, lbl_b = self._BADGE_CFG.get(badge_key, self._BADGE_CFG["normal"])
+
+            qty_txt = f"{r['qty_sold']:,.1f}" if r['qty_sold'] else "—"
+            rev_txt = f"₹{r['revenue']:,.0f}" if r['revenue'] else "—"
+            inv_txt = str(r["invoice_count"]) if r["invoice_count"] else "—"
+
+            for text, w, anchor in [
+                (str(i + 1),                32,  "center"),
+                (r["name"],                220,  "w"),
+                (r.get("category") or "—",  90,  "w"),
+                (qty_txt,                   80,  "e"),
+                (rev_txt,                   96,  "e"),
+                (inv_txt,                   72,  "center"),
+                (str(r["current_stock"]),   72,  "center"),
+            ]:
+                ctk.CTkLabel(row_f, text=text, width=w, anchor=anchor,
+                             font=ctk.CTkFont(size=11),
+                             text_color="#e2e8f0").pack(side="left", padx=4, pady=5)
+
+            # badge pill
+            badge_frame = ctk.CTkFrame(row_f, fg_color=bg_b, corner_radius=10, width=70, height=20)
+            badge_frame.pack(side="left", padx=4, pady=5)
+            badge_frame.pack_propagate(False)
+            ctk.CTkLabel(badge_frame, text=lbl_b, font=ctk.CTkFont(size=10, weight="bold"),
+                         text_color=fg_b).pack(expand=True)
 
 
 # ── P&L Report Page ────────────────────────────────────────────────────────────

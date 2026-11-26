@@ -1515,6 +1515,88 @@ def get_sales_summary(from_date: str, to_date: str, group_by: str = "day"):
     }
 
 
+def get_item_movement(from_date: str, to_date: str):
+    """
+    Fast / slow moving item report for a date range.
+    Returns sold items (qty, revenue, invoice count) plus dead-stock products.
+    """
+    with get_connection() as conn:
+        sold = conn.execute("""
+            SELECT
+                COALESCE(p.name, ii.description)  AS name,
+                COALESCE(p.category, '')           AS category,
+                COALESCE(p.unit, ii.unit, 'pcs')   AS unit,
+                COALESCE(p.stock_quantity, 0)      AS current_stock,
+                SUM(ii.quantity)                   AS qty_sold,
+                SUM(ii.quantity * ii.unit_price)   AS revenue,
+                COUNT(DISTINCT ii.invoice_id)      AS invoice_count
+            FROM invoice_items ii
+            JOIN invoices i ON ii.invoice_id = i.id
+            LEFT JOIN products p ON ii.product_id = p.id
+            WHERE i.invoice_date BETWEEN ? AND ?
+              AND i.status NOT IN ('Cancelled')
+            GROUP BY COALESCE(p.id, ii.description)
+            ORDER BY qty_sold DESC
+        """, (from_date, to_date)).fetchall()
+
+        # Products with zero sales in period
+        dead = conn.execute("""
+            SELECT p.name, COALESCE(p.category,'') AS category,
+                   COALESCE(p.unit,'pcs') AS unit, p.stock_quantity AS current_stock
+            FROM products p
+            WHERE p.id NOT IN (
+                SELECT DISTINCT ii.product_id
+                FROM invoice_items ii
+                JOIN invoices i ON ii.invoice_id = i.id
+                WHERE i.invoice_date BETWEEN ? AND ?
+                  AND i.status NOT IN ('Cancelled')
+                  AND ii.product_id IS NOT NULL
+            )
+            ORDER BY p.name
+        """, (from_date, to_date)).fetchall()
+
+    rows = [dict(r) for r in sold]
+    for r in rows:
+        r["qty_sold"]  = float(r["qty_sold"] or 0)
+        r["revenue"]   = round(float(r["revenue"] or 0), 2)
+        r["invoice_count"] = int(r["invoice_count"] or 0)
+        r["current_stock"] = int(r["current_stock"] or 0)
+
+    # Classify: fast = top-25%, slow = bottom-25% (of items that sold)
+    if rows:
+        qtys = sorted(r["qty_sold"] for r in rows)
+        n = len(qtys)
+        fast_thr = qtys[max(0, int(n * 0.75))]
+        slow_thr = qtys[min(n - 1, int(n * 0.25))]
+        for r in rows:
+            if r["qty_sold"] >= fast_thr and n > 1:
+                r["badge"] = "fast"
+            elif r["qty_sold"] <= slow_thr:
+                r["badge"] = "slow"
+            else:
+                r["badge"] = "normal"
+    else:
+        fast_thr = slow_thr = 0
+
+    dead_rows = [{"name": dict(r)["name"], "category": dict(r)["category"],
+                  "unit": dict(r)["unit"], "current_stock": int(dict(r)["current_stock"] or 0),
+                  "qty_sold": 0, "revenue": 0.0, "invoice_count": 0, "badge": "dead"}
+                 for r in dead]
+
+    return {
+        "sold":        rows,
+        "dead":        dead_rows,
+        "from_date":   from_date,
+        "to_date":     to_date,
+        "fast_thresh": fast_thr if rows else 0,
+        "slow_thresh": slow_thr if rows else 0,
+        "total_items": len(rows),
+        "fast_count":  sum(1 for r in rows if r["badge"] == "fast"),
+        "slow_count":  sum(1 for r in rows if r["badge"] == "slow"),
+        "dead_count":  len(dead_rows),
+    }
+
+
 def get_invoice_by_number(invoice_number: str):
     """Return basic invoice row (with client_name) matching the invoice number, or None."""
     with get_connection() as conn:
