@@ -100,11 +100,24 @@ def _reconnect_loop() -> None:
 # PostgreSQL cursor wrapper
 # ---------------------------------------------------------------------------
 
+def _pg_to_sqlite(val):
+    """Coerce PostgreSQL-specific types to match what sqlite3 would return."""
+    import decimal as _decimal, datetime as _datetime
+    if isinstance(val, _decimal.Decimal):
+        return float(val)
+    if isinstance(val, _datetime.datetime):
+        return val.isoformat(sep=" ")
+    if isinstance(val, _datetime.date):
+        return val.isoformat()
+    return val
+
+
 class _Row(dict):
     """Dict subclass that also supports integer index access like sqlite3.Row."""
     def __init__(self, mapping):
-        super().__init__(mapping)
-        self._keys = list(mapping.keys())
+        normalised = {k: _pg_to_sqlite(v) for k, v in mapping.items()}
+        super().__init__(normalised)
+        self._keys = list(normalised.keys())
 
     def __getitem__(self, key):
         if isinstance(key, int):
@@ -128,7 +141,7 @@ class _PgCursor:
         self._lastrowid: Optional[int] = None
 
     def execute(self, query: str, params=()):
-        query = query.replace("?", "%s")
+        query = query.replace("%", "%%").replace("?", "%s")
         import re as _re
         # SQLite uses MAX(a,b) as scalar; PostgreSQL needs GREATEST(a,b)
         query = _re.sub(r'\bMAX\s*\((\s*0\s*,)', r'GREATEST(\1', query, flags=_re.IGNORECASE)
