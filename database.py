@@ -2960,7 +2960,7 @@ def get_expense_summary(from_date, to_date):
                 AND je.entry_date BETWEEN ? AND ?
             WHERE la.account_type = 'Expense'
             GROUP BY la.id
-            HAVING total > 0
+            HAVING COALESCE(SUM(jl.debit), 0) > 0
             ORDER BY total DESC
         """, (from_date, to_date)).fetchall()
 

@@ -193,8 +193,8 @@ class App(ctk.CTk):
 
         self.current_page = self.pages[name]
         self.current_page.grid(row=0, column=0, sticky="nsew")
-        self.current_page.refresh()
         self.sidebar.set_active(name)
+        self.current_page.refresh()
 
     def refresh_current(self):
         if self.current_page:
