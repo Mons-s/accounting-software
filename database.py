@@ -2361,9 +2361,9 @@ def get_all_payments(from_date=None, to_date=None):
             LEFT JOIN journal_entry_lines jl_dr ON je.id = jl_dr.journal_id AND jl_dr.debit > 0
             LEFT JOIN ledger_accounts la_dr ON jl_dr.account_id = la_dr.id
             WHERE jl_cr.credit > 0
-              AND je.narration LIKE 'Payment Received%'
+              AND je.narration LIKE ?
         """
-        params = []
+        params = ["Payment Received%"]
         if from_date:
             q += " AND je.entry_date >= ?"
             params.append(from_date)
