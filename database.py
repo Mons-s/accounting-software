@@ -2826,9 +2826,10 @@ def get_stock_valuation(include_zero_stock=False):
 
     for r in rows:
         d = dict(r)
-        qty = d["stock_quantity"]
-        cost = d["cost_price"] if d["cost_price"] > 0 else d["unit_price"]
-        sale = d["unit_price"]
+        qty  = float(d["stock_quantity"] or 0)
+        cost = float(d["cost_price"] or 0)
+        sale = float(d["unit_price"] or 0)
+        cost = cost if cost > 0 else sale
         cost_val = round(qty * cost, 2)
         sale_val = round(qty * sale, 2)
         margin_pct = round((sale - cost) / sale * 100, 1) if sale > 0 else 0.0
