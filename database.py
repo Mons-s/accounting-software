@@ -2442,6 +2442,7 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
 
     status = "Paid" if payment_mode in ("Cash", "Bank") else "Unpaid"
     vendor_name = "Supplier"
+    due_date = due_date if due_date else None
 
     with get_connection() as conn:
         if vendor_id:
@@ -2449,7 +2450,7 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
             if v:
                 vendor_name = v["name"]
 
-        conn.execute("""
+        cur = conn.execute("""
             INSERT INTO purchases (vendor_id, bill_number, bill_date, due_date,
                 subtotal, cgst_total, sgst_total, igst_total, grand_total,
                 status, supply_type, notes)
@@ -2457,7 +2458,7 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
         """, (vendor_id, bill_number, bill_date, due_date,
               subtotal, cgst_total, sgst_total, igst_total, grand_total,
               status, supply_type, notes))
-        purchase_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        purchase_id = cur.lastrowid
 
         for it in items:
             conn.execute("""
@@ -2526,7 +2527,11 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
 def get_all_purchases(from_date=None, to_date=None, vendor_id=None, status=None):
     with get_connection() as conn:
         q = """
-            SELECT p.*, COALESCE(v.name, '—') AS vendor_name
+            SELECT p.*, COALESCE(v.name, '—') AS vendor_name,
+                (SELECT description FROM purchase_items
+                 WHERE purchase_id = p.id ORDER BY id LIMIT 1) AS first_item,
+                (SELECT COUNT(*) FROM purchase_items
+                 WHERE purchase_id = p.id) AS item_count
             FROM purchases p
             LEFT JOIN vendors v ON p.vendor_id = v.id
             WHERE 1=1

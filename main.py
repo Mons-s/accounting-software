@@ -6538,8 +6538,8 @@ class PurchasesPage(BasePage):
         tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
         tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
 
-        COLS = [("Date", 95), ("Bill #", 110), ("Vendor", 180), ("Subtotal", 95),
-                ("GST", 80), ("Grand Total", 100), ("Status", 90), ("", 160)]
+        COLS = [("Date", 95), ("Bill #", 100), ("Vendor", 150), ("Items", 200),
+                ("Subtotal", 90), ("GST", 75), ("Grand Total", 100), ("Status", 90), ("", 160)]
         hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=0)
         hdr.pack(fill="x")
         for col, w in COLS:
@@ -6565,12 +6565,17 @@ class PurchasesPage(BasePage):
             status_color = "#2ecc71" if p["status"] == "Paid" else "#e74c3c"
             gst_p = p["cgst_total"] + p["sgst_total"] + p["igst_total"]
 
+            first = p.get("first_item") or "—"
+            cnt   = int(p.get("item_count") or 0)
+            items_summary = (first[:28] + ("…" if len(first) > 28 else "")) + (f" +{cnt-1} more" if cnt > 1 else "")
+
             for val, w in [
                 (p["bill_date"], 95),
-                (p["bill_number"] or "—", 110),
-                (p["vendor_name"][:24], 180),
-                (f"₹{p['subtotal']:,.0f}", 95),
-                (f"₹{gst_p:,.0f}", 80),
+                (p["bill_number"] or "—", 100),
+                (p["vendor_name"][:20], 150),
+                (items_summary, 200),
+                (f"₹{p['subtotal']:,.0f}", 90),
+                (f"₹{gst_p:,.0f}", 75),
                 (f"₹{p['grand_total']:,.0f}", 100),
             ]:
                 ctk.CTkLabel(row, text=str(val), font=ctk.CTkFont(size=11),
