@@ -134,6 +134,7 @@ class App(ctk.CTk):
             self.current_page.grid_remove()
 
         if name not in self.pages:
+            import traceback as _tb
             page_map = {
                 "dashboard": DashboardPage,
                 "orders": OrdersPage,
@@ -168,7 +169,27 @@ class App(ctk.CTk):
                 "shifts":    ShiftsPage,
                 "settings": SettingsPage,
             }
-            self.pages[name] = page_map[name](self.content_frame, self)
+            try:
+                self.pages[name] = page_map[name](self.content_frame, self)
+            except Exception as _e:
+                _tb.print_exc()
+                # Show the error inline; do NOT cache it so the next click retries
+                class _ErrPage(BasePage):
+                    def __init__(self_, p, a, msg=str(_e)):
+                        super().__init__(p, a)
+                        ctk.CTkLabel(self_, text=f"Error loading '{name}':",
+                                     font=ctk.CTkFont(size=14, weight="bold"),
+                                     text_color=COLORS["danger"]).pack(padx=24, pady=(24, 4), anchor="w")
+                        ctk.CTkLabel(self_, text=msg,
+                                     font=ctk.CTkFont(size=12),
+                                     text_color=COLORS["text_muted"],
+                                     wraplength=800, justify="left").pack(padx=24, anchor="w")
+                err_page = _ErrPage(self.content_frame, self)
+                err_page.grid(row=0, column=0, sticky="nsew")
+                err_page.refresh()
+                self.current_page = err_page
+                self.sidebar.set_active(name)
+                return
 
         self.current_page = self.pages[name]
         self.current_page.grid(row=0, column=0, sticky="nsew")
@@ -997,30 +1018,32 @@ class BasePage(ctk.CTkFrame):
     def _card(self, parent, title, value, color=None, icon="", sub=""):
         if color is None:
             color = COLORS["accent"]
-        f = ctk.CTkFrame(parent, fg_color=COLORS["card_bg"], corner_radius=10,
-                         border_width=1, border_color=COLORS["border"])
-        # Icon badge
-        top = ctk.CTkFrame(f, fg_color="transparent")
-        top.pack(fill="x", padx=14, pady=(14, 0))
+        _h = 106 if icon else (88 if sub else 72)
+        f = ctk.CTkFrame(parent, fg_color=COLORS["card_bg"], corner_radius=8,
+                         border_width=1, border_color=COLORS["border"], height=_h)
+        # Icon badge (only when icon provided)
         if icon:
-            ic = ctk.CTkFrame(top, width=34, height=34, corner_radius=8,
+            top = ctk.CTkFrame(f, fg_color="transparent")
+            top.pack(fill="x", padx=12, pady=(10, 0))
+            ic = ctk.CTkFrame(top, width=28, height=28, corner_radius=6,
                               fg_color=_icon_bg(color))
             ic.pack(side="left")
             ic.pack_propagate(False)
             ctk.CTkLabel(ic, text=icon,
-                         font=ctk.CTkFont(size=15)).pack(expand=True)
+                         font=ctk.CTkFont(size=13)).pack(expand=True)
         # Labels
         ctk.CTkLabel(f, text=title,
                      font=ctk.CTkFont(size=10),
-                     text_color=COLORS["text_muted"]).pack(padx=14, pady=(8, 2), anchor="w")
+                     text_color=COLORS["text_muted"]).pack(
+                         padx=12, pady=(8 if icon else 10, 1), anchor="w")
         ctk.CTkLabel(f, text=str(value),
-                     font=ctk.CTkFont(size=22, weight="bold"),
-                     text_color=COLORS["text"]).pack(padx=14, pady=(0, 2), anchor="w")
+                     font=ctk.CTkFont(size=18, weight="bold"),
+                     text_color=COLORS["text"]).pack(padx=12, pady=(0, 2), anchor="w")
         if sub:
             ctk.CTkLabel(f, text=sub, font=ctk.CTkFont(size=10),
-                         text_color=color).pack(padx=14, pady=(0, 12), anchor="w")
+                         text_color=color).pack(padx=12, pady=(0, 8), anchor="w")
         else:
-            ctk.CTkFrame(f, fg_color="transparent", height=12).pack()
+            ctk.CTkFrame(f, fg_color="transparent", height=8).pack()
         return f
 
 
@@ -1953,13 +1976,14 @@ class ClientsPage(BasePage):
 
             row = ctk.CTkFrame(scroll,
                                fg_color="#2c1010" if over_limit else "#16213e",
-                               corner_radius=6)
-            row.pack(fill="x", pady=2)
+                               corner_radius=6, height=38)
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
 
             ctk.CTkLabel(row, text=c["name"], width=180,
                          font=ctk.CTkFont(size=11, weight="bold" if over_limit else "normal"),
                          text_color="#e74c3c" if over_limit else "#ecf0f1",
-                         anchor="w").pack(side="left", padx=6, pady=6)
+                         anchor="w").pack(side="left", padx=6, pady=0)
             ctk.CTkLabel(row, text=c["phone"] or "—", width=110,
                          font=ctk.CTkFont(size=11), text_color="#95a5a6",
                          anchor="w").pack(side="left", padx=4)
@@ -1984,29 +2008,19 @@ class ClientsPage(BasePage):
                          font=ctk.CTkFont(size=11, weight="bold" if over_limit else "normal"),
                          text_color=out_col).pack(side="left", padx=4)
 
-            # Utilization bar cell
-            bar_cell = ctk.CTkFrame(row, fg_color="transparent", width=120)
-            bar_cell.pack(side="left", padx=4, pady=4)
-            bar_cell.pack_propagate(False)
+            # Utilization bar / pct label (compact, no sub-frame)
             if limit > 0:
                 pct = min(outstanding / limit, 1.0)
                 bar_col = "#e74c3c" if pct >= 1.0 else ("#f39c12" if pct >= 0.75 else "#2ecc71")
-                bg_bar = ctk.CTkFrame(bar_cell, fg_color="#2c3e50",
-                                      height=8, corner_radius=4)
-                bg_bar.pack(fill="x", padx=2, pady=(10, 0))
-                fill_w = max(int(116 * pct), 4 if outstanding > 0 else 0)
-                if fill_w > 0:
-                    fill_bar = ctk.CTkFrame(bg_bar, fg_color=bar_col,
-                                            height=8, width=fill_w, corner_radius=4)
-                    fill_bar.place(x=0, y=0)
-                ctk.CTkLabel(bar_cell, text=f"{pct*100:.0f}%",
-                             font=ctk.CTkFont(size=10),
-                             text_color=bar_col).pack()
+                ctk.CTkLabel(row, text=f"{pct*100:.0f}%", width=120, anchor="center",
+                             font=ctk.CTkFont(size=11, weight="bold"),
+                             text_color=bar_col).pack(side="left", padx=4)
             else:
-                ctk.CTkLabel(bar_cell, text="—", font=ctk.CTkFont(size=11),
-                             text_color="#555").pack(pady=6)
+                ctk.CTkLabel(row, text="—", width=120, anchor="center",
+                             font=ctk.CTkFont(size=11),
+                             text_color="#555").pack(side="left", padx=4)
 
-            ctk.CTkButton(row, text="📄 Statement", width=90, height=26,
+            ctk.CTkButton(row, text="Statement", width=84, height=26,
                           fg_color="#1a3a5c", hover_color="#2355c2",
                           font=ctk.CTkFont(size=10),
                           command=lambda cid=c["id"], cn=c["name"]: ClientStatementDialog(self, self.app, cid, cn)
@@ -8398,21 +8412,28 @@ class PLReportPage(BasePage):
         data = db.get_pl_report(from_d, to_d)
         self._last_data, self._last_from, self._last_to = data, from_d, to_d
 
-        # KPI summary strip
-        kpi = ctk.CTkFrame(self._report_area, fg_color="transparent")
-        kpi.pack(fill="x", pady=(4, 8))
         profit = data["net_profit"]
-        margin = (profit / data["total_income"] * 100) if data["total_income"] else 0
         p_col  = "#2ecc71" if profit >= 0 else "#e74c3c"
+
+        # ── KPI strip (compact tiles) ──────────────────────────────────────────
+        kpi = ctk.CTkFrame(self._report_area, fg_color="transparent")
+        kpi.pack(fill="x", pady=(4, 10))
+        gm_col = "#2ecc71" if data["gross_margin"] >= 0 else "#e74c3c"
         for title, val, col in [
-            ("Total Income",   f"₹ {data['total_income']:,.0f}",   "#2ecc71"),
-            ("Total Expenses", f"₹ {data['total_expenses']:,.0f}", "#e74c3c"),
-            ("Net " + ("Profit" if profit >= 0 else "Loss"),
-                               f"₹ {abs(profit):,.0f}",             p_col),
-            ("Profit Margin",  f"{margin:.1f} %",                   p_col),
+            ("Sales Revenue",  f"₹ {data['net_sales']:,.0f}",     "#3498db"),
+            ("Purchase Cost",  f"₹ {data['purchase_cost']:,.0f}", "#e74c3c"),
+            ("Gross Profit",   f"₹ {data['gross_profit']:,.0f}",  gm_col),
+            ("Gross Margin",   f"{data['gross_margin']:.1f} %",   gm_col),
         ]:
-            c = self._card(kpi, title, val, col, "")
-            c.pack(side="left", padx=(0, 8), fill="x", expand=True)
+            tile = ctk.CTkFrame(kpi, fg_color="#16213e", corner_radius=8,
+                                border_width=1, border_color="#1e3a5f")
+            tile.pack(side="left", padx=(0, 8), fill="x", expand=True)
+            ctk.CTkLabel(tile, text=title,
+                         font=ctk.CTkFont(size=10),
+                         text_color="#95a5a6").pack(padx=12, pady=(8, 0), anchor="w")
+            ctk.CTkLabel(tile, text=val,
+                         font=ctk.CTkFont(size=16, weight="bold"),
+                         text_color=col).pack(padx=12, pady=(2, 8), anchor="w")
 
         ctk.CTkLabel(self._report_area, text="PROFIT & LOSS STATEMENT",
                      font=ctk.CTkFont(size=16, weight="bold"),
@@ -8426,7 +8447,8 @@ class PLReportPage(BasePage):
                          font=ctk.CTkFont(size=13)).pack(pady=(2, 12))
 
         def divider():
-            ctk.CTkFrame(self._report_area, fg_color="#0f3460", height=1).pack(fill="x", padx=20, pady=4)
+            ctk.CTkFrame(self._report_area, fg_color="#0f3460", height=1
+                         ).pack(fill="x", padx=20, pady=4)
 
         def sec_hdr(text, color):
             f = ctk.CTkFrame(self._report_area, fg_color="#0f3460", corner_radius=4)
@@ -8445,43 +8467,79 @@ class PLReportPage(BasePage):
                          font=ctk.CTkFont(size=11, weight="bold" if bold else "normal"),
                          text_color=color).pack(side="right")
 
-        sec_hdr("INCOME", "#2ecc71")
-        for name, amt in data["income"]:
-            if amt != 0:
-                line_row(name, amt)
-        divider()
-        line_row("Total Income", data["total_income"], "#2ecc71", bold=True, indent=False)
+        def mid_banner(label, amount, color):
+            b = ctk.CTkFrame(self._report_area, fg_color="#1a2744", corner_radius=6)
+            b.pack(fill="x", padx=20, pady=(4, 2))
+            ctk.CTkLabel(b, text=label,
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=color).pack(side="left", padx=14, pady=8)
+            ctk.CTkLabel(b, text=f"₹ {abs(amount):,.2f}",
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=color).pack(side="right", padx=14, pady=8)
 
-        sec_hdr("EXPENSES", "#e74c3c")
-        for name, amt in data["expenses"]:
-            if amt != 0:
-                line_row(name, amt)
+        # ── A. Sales Revenue ──────────────────────────────────────────────────
+        sec_hdr("A.  SALES REVENUE", "#3498db")
+        line_row(f"Sales (excl. GST)  [{data['invoice_count']} invoices]",
+                 data["net_sales"])
+        line_row(f"GST Collected", data["gst_collected"], color="#95a5a6")
         divider()
-        line_row("Total Expenses", data["total_expenses"], "#e74c3c", bold=True, indent=False)
+        line_row("Total Sales Revenue", data["net_sales"], "#3498db", bold=True, indent=False)
 
-        profit = data["net_profit"]
-        p_color = "#2ecc71" if profit >= 0 else "#e74c3c"
+        # ── B. Cost of Purchases ──────────────────────────────────────────────
+        sec_hdr("B.  COST OF PURCHASES", "#e74c3c")
+        line_row("Purchase Cost (excl. GST)", data["purchase_cost"])
+        divider()
+        line_row("Total Purchases", data["purchase_cost"], "#e74c3c", bold=True, indent=False)
+
+        # ── Gross Profit ──────────────────────────────────────────────────────
+        gp_col = "#2ecc71" if data["gross_profit"] >= 0 else "#e74c3c"
+        gp_lbl = "GROSS PROFIT" if data["gross_profit"] >= 0 else "GROSS LOSS"
+        mid_banner(f"{gp_lbl}  (A - B)", data["gross_profit"], gp_col)
+
+        # ── C. Other Income (ledger) ───────────────────────────────────────────
+        other_shown = [(n, a) for n, a in data["other_income"] if a != 0]
+        if other_shown:
+            sec_hdr("C.  OTHER INCOME", "#2ecc71")
+            for name, amt in other_shown:
+                line_row(name, amt)
+            divider()
+            line_row("Total Other Income", data["total_other_income"],
+                     "#2ecc71", bold=True, indent=False)
+
+        # ── D. Operating Expenses (ledger) ────────────────────────────────────
+        exp_shown = [(n, a) for n, a in data["operating_expenses"] if a != 0]
+        if exp_shown:
+            sec_hdr("D.  OPERATING EXPENSES", "#e74c3c")
+            for name, amt in exp_shown:
+                line_row(name, amt)
+            divider()
+            line_row("Total Expenses", data["total_operating_expenses"],
+                     "#e74c3c", bold=True, indent=False)
+
+        # ── Net Profit banner ──────────────────────────────────────────────────
         p_label = "NET PROFIT" if profit >= 0 else "NET LOSS"
         banner = ctk.CTkFrame(self._report_area, fg_color="#0f3460", corner_radius=8)
         banner.pack(fill="x", padx=20, pady=12)
         ctk.CTkLabel(banner, text=p_label,
                      font=ctk.CTkFont(size=14, weight="bold"),
-                     text_color=p_color).pack(side="left", padx=16, pady=12)
-        ctk.CTkLabel(banner, text=f"₹ {abs(profit):,.2f}",
+                     text_color=p_col).pack(side="left", padx=16, pady=12)
+        net_margin = (profit / data["net_sales"] * 100) if data["net_sales"] else 0
+        ctk.CTkLabel(banner,
+                     text=f"₹ {abs(profit):,.2f}  ({net_margin:.1f}%)",
                      font=ctk.CTkFont(size=14, weight="bold"),
-                     text_color=p_color).pack(side="right", padx=16, pady=12)
+                     text_color=p_col).pack(side="right", padx=16, pady=12)
 
-        # ── Visual income vs expense bar ──────────────────────────────────────
+        # ── Chart ─────────────────────────────────────────────────────────────
         self._render_pl_chart(data)
 
         # ── Monthly trend table ───────────────────────────────────────────────
         monthly = db.get_pl_monthly(from_d, to_d)
         if len(monthly) > 1:
-            sec_hdr("MONTHLY TREND", "#3498db")
+            sec_hdr("MONTHLY TREND  (Revenue vs Purchases)", "#3498db")
             hdr_row = ctk.CTkFrame(self._report_area, fg_color="#0f3460", corner_radius=0)
             hdr_row.pack(fill="x", padx=20)
-            for txt, w, anch in [("Month",120,"w"),("Income ₹",130,"e"),
-                                  ("Expenses ₹",130,"e"),("Net ₹",120,"e")]:
+            for txt, w, anch in [("Month", 120, "w"), ("Revenue ₹", 130, "e"),
+                                  ("Purchases ₹", 130, "e"), ("Gross Profit ₹", 130, "e")]:
                 ctk.CTkLabel(hdr_row, text=txt, width=w, anchor=anch,
                              font=ctk.CTkFont(size=10, weight="bold"),
                              text_color="#95a5a6").pack(side="left", padx=8, pady=5)
@@ -8492,10 +8550,10 @@ class PLReportPage(BasePage):
                 rw = ctk.CTkFrame(self._report_area, fg_color=bg, corner_radius=0)
                 rw.pack(fill="x", padx=20)
                 for txt, w, anch, clr in [
-                    (r["month"], 120, "w", "#ecf0f1"),
-                    (f"₹ {r['income']:,.0f}", 130, "e", "#2ecc71"),
-                    (f"₹ {r['expense']:,.0f}", 130, "e", "#e74c3c"),
-                    (f"₹ {abs(net):,.0f} {'▲' if net >= 0 else '▼'}", 120, "e", net_clr),
+                    (r["month"],                                        120, "w", "#ecf0f1"),
+                    (f"₹ {r['income']:,.0f}",                          130, "e", "#3498db"),
+                    (f"₹ {r['expense']:,.0f}",                         130, "e", "#e74c3c"),
+                    (f"₹ {abs(net):,.0f} {'▲' if net >= 0 else '▼'}", 130, "e", net_clr),
                 ]:
                     ctk.CTkLabel(rw, text=txt, width=w, anchor=anch,
                                  font=ctk.CTkFont(size=11), text_color=clr
@@ -8525,30 +8583,34 @@ class PLReportPage(BasePage):
         self._set_range(t.replace(month=1, day=1).strftime("%Y-%m-%d"), t.strftime("%Y-%m-%d"))
 
     def _render_pl_chart(self, data):
-        """Draw a horizontal bar chart comparing income vs expenses."""
+        """Draw a horizontal bar chart: Sales Revenue, Purchase Cost, Gross Profit."""
         import tkinter as tk
-        total_inc = data["total_income"]
-        total_exp = data["total_expenses"]
-        if total_inc == 0 and total_exp == 0:
+        sales = data["net_sales"]
+        purch = data["purchase_cost"]
+        gp    = data["gross_profit"]
+        if sales == 0 and purch == 0:
             return
-        max_val = max(total_inc, total_exp) or 1
+        max_val = max(abs(sales), abs(purch), abs(gp)) or 1
         sec = ctk.CTkFrame(self._report_area, fg_color="#16213e", corner_radius=8)
         sec.pack(fill="x", padx=20, pady=(4, 8))
-        ctk.CTkLabel(sec, text="INCOME vs EXPENSES",
+        ctk.CTkLabel(sec, text="REVENUE vs COST vs GROSS PROFIT",
                      font=ctk.CTkFont(size=11, weight="bold"),
                      text_color="#3498db").pack(anchor="w", padx=12, pady=(8, 4))
-        canvas_w, bar_h, label_w = 540, 26, 100
-        canvas_h = bar_h * 2 + 50
+        canvas_w, bar_h, label_w = 540, 24, 110
+        canvas_h = bar_h * 3 + 60
         cv = tk.Canvas(sec, width=canvas_w, height=canvas_h,
                        bg="#16213e", highlightthickness=0)
         cv.pack(padx=12, pady=(0, 10))
-        for idx, (label, val, color) in enumerate([
-            ("Income",   total_inc, "#2ecc71"),
-            ("Expenses", total_exp, "#e74c3c"),
-        ]):
-            y = 10 + idx * (bar_h + 14)
-            bar_max_w = canvas_w - label_w - 110
-            bar_fill = int(val / max_val * bar_max_w)
+        gp_col = "#2ecc71" if gp >= 0 else "#e67e22"
+        bars = [
+            ("Sales Rev.", sales, "#3498db"),
+            ("Purchases",  purch, "#e74c3c"),
+            ("Gross P/L",  gp,    gp_col),
+        ]
+        bar_max_w = canvas_w - label_w - 120
+        for idx, (label, val, color) in enumerate(bars):
+            y = 8 + idx * (bar_h + 10)
+            bar_fill = int(abs(val) / max_val * bar_max_w)
             cv.create_text(label_w - 6, y + bar_h // 2, text=label,
                            fill="#bdc3c7", font=("Helvetica", 9), anchor="e")
             cv.create_rectangle(label_w, y, label_w + bar_max_w, y + bar_h,
@@ -8559,13 +8621,12 @@ class PLReportPage(BasePage):
             cv.create_text(label_w + bar_max_w + 8, y + bar_h // 2,
                            text=f"₹ {val:,.0f}",
                            fill=color, font=("Helvetica", 9, "bold"), anchor="w")
-        margin = data["net_profit"]
-        margin_pct = (margin / total_inc * 100) if total_inc else 0
-        m_clr = "#2ecc71" if margin >= 0 else "#e74c3c"
+        nm = (data["net_profit"] / sales * 100) if sales else 0
+        nm_clr = "#2ecc71" if data["net_profit"] >= 0 else "#e74c3c"
         cv.create_text(canvas_w // 2, canvas_h - 10,
-                       text=f"Net {'Profit' if margin >= 0 else 'Loss'}: "
-                            f"₹ {abs(margin):,.0f}  ({margin_pct:.1f}%)",
-                       fill=m_clr, font=("Helvetica", 9, "bold"), anchor="center")
+                       text=f"Net {'Profit' if data['net_profit'] >= 0 else 'Loss'}: "
+                            f"₹ {abs(data['net_profit']):,.0f}  ({nm:.1f}%)",
+                       fill=nm_clr, font=("Helvetica", 9, "bold"), anchor="center")
 
     def _export_pdf(self):
         if not getattr(self, "_last_data", None):
@@ -8593,19 +8654,26 @@ class PLReportPage(BasePage):
         d = self._last_data
         from_d, to_d = self._last_from, self._last_to
         profit = d["net_profit"]
-        margin = (profit / d["total_income"] * 100) if d["total_income"] else 0
-        inc = "\n".join(f"  • {n}: ₹{a:,.0f}" for n, a in d["income"] if a)
-        exp = "\n".join(f"  • {n}: ₹{a:,.0f}" for n, a in d["expenses"] if a)
+        net_margin = (profit / d["net_sales"] * 100) if d["net_sales"] else 0
+        exp_lines = "\n".join(f"  • {n}: ₹{a:,.0f}" for n, a in d["operating_expenses"] if a)
+        inc_lines = "\n".join(f"  • {n}: ₹{a:,.0f}" for n, a in d["other_income"] if a)
         prompt = (
-            f"You are a financial advisor for an Indian business.\n\n"
-            f"Profit & Loss — Period: {from_d} to {to_d}\n"
-            f"Total Income:   ₹{d['total_income']:,.0f}\n"
-            f"Total Expenses: ₹{d['total_expenses']:,.0f}\n"
-            f"Net {'Profit' if profit >= 0 else 'Loss'}: ₹{abs(profit):,.0f}\n"
-            f"Profit Margin:  {margin:.1f}%\n\n"
-            f"Income:\n{inc or '  (none)'}\n\nExpenses:\n{exp or '  (none)'}\n\n"
-            "Provide 5 specific, actionable insights numbered 1–5. Focus on: financial health, "
-            "major expense drivers, revenue opportunities, profitability improvements, and any red flags."
+            f"You are a financial advisor for an Indian retail/trading business.\n\n"
+            f"Profit & Loss Summary — Period: {from_d} to {to_d}\n"
+            f"Sales Revenue (excl. GST): ₹{d['net_sales']:,.0f}  "
+            f"({d['invoice_count']} invoices)\n"
+            f"Cost of Purchases:         ₹{d['purchase_cost']:,.0f}\n"
+            f"Gross Profit:              ₹{d['gross_profit']:,.0f}  "
+            f"(Gross Margin: {d['gross_margin']:.1f}%)\n"
+            f"Other Income:              ₹{d['total_other_income']:,.0f}\n"
+            f"Operating Expenses:        ₹{d['total_operating_expenses']:,.0f}\n"
+            f"Net {'Profit' if profit >= 0 else 'Loss'}:              "
+            f"₹{abs(profit):,.0f}  (Net Margin: {net_margin:.1f}%)\n\n"
+            f"Other Income detail:\n{inc_lines or '  (none)'}\n\n"
+            f"Operating Expenses detail:\n{exp_lines or '  (none)'}\n\n"
+            "Provide 5 specific, actionable insights numbered 1–5. Focus on: "
+            "gross margin health, purchase cost efficiency, revenue growth opportunities, "
+            "expense control, and any red flags."
         )
         AIInsightsDialog(self, "Profit & Loss", prompt)
 
@@ -13004,13 +13072,10 @@ class FixedAssetsPage(BasePage):
             ("Total Cost", f"₹{summary.get('total_cost', 0):,.0f}", "#8e44ad"),
             ("Disposed", str(summary.get("disposed_count", 0)), COLORS["danger"]),
         ]
-        for label, val, color in kpis:
-            card = self._card(kpi_row, pad=False)
-            card.pack(side="left", fill="x", expand=True, padx=4, pady=2)
-            ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=20, weight="bold"),
-                         text_color=color).pack(pady=(8, 0))
-            ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=10),
-                         text_color=COLORS["text_dim"]).pack(pady=(0, 8))
+        for i in range(4):
+            kpi_row.columnconfigure(i, weight=1)
+        for i, (label, val, color) in enumerate(kpis):
+            self._card(kpi_row, label, val, color).grid(row=0, column=i, padx=4, sticky="ew")
 
         # Tabs
         self._tab_widget = ctk.CTkTabview(self)
@@ -13575,13 +13640,10 @@ class PayrollPage(BasePage):
             ("Active", str(summary.get("active", 0)), COLORS["success"]),
             ("Monthly CTC", f"₹{summary.get('monthly_ctc', 0):,.0f}", "#8e44ad"),
         ]
-        for label, val, color in kpis:
-            card = self._card(kpi_row, pad=False)
-            card.pack(side="left", fill="x", expand=True, padx=4, pady=2)
-            ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=20, weight="bold"),
-                         text_color=color).pack(pady=(8, 0))
-            ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=10),
-                         text_color=COLORS["text_dim"]).pack(pady=(0, 8))
+        for i in range(3):
+            kpi_row.columnconfigure(i, weight=1)
+        for i, (label, val, color) in enumerate(kpis):
+            self._card(kpi_row, label, val, color).grid(row=0, column=i, padx=4, sticky="ew")
 
         self._tabs = ctk.CTkTabview(self)
         self._tabs.pack(fill="both", expand=True, padx=20, pady=(0, 10))
@@ -14180,13 +14242,10 @@ class AdvancePaymentsPage(BasePage):
             ("Total Paid", f"₹{summary.get('total_paid', 0):,.0f}", COLORS["danger"]),
             ("Open (Paid)", f"₹{summary.get('open_paid', 0):,.0f}", COLORS["warning"]),
         ]
-        for label, val, color in kpis:
-            card = self._card(kpi_row, pad=False)
-            card.pack(side="left", fill="x", expand=True, padx=4, pady=2)
-            ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=18, weight="bold"),
-                         text_color=color).pack(pady=(8, 0))
-            ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=10),
-                         text_color=COLORS["text_dim"]).pack(pady=(0, 8))
+        for i in range(4):
+            kpi_row.columnconfigure(i, weight=1)
+        for i, (label, val, color) in enumerate(kpis):
+            self._card(kpi_row, label, val, color).grid(row=0, column=i, padx=4, sticky="ew")
 
         self._tabs = ctk.CTkTabview(self)
         self._tabs.pack(fill="both", expand=True, padx=20, pady=(0, 10))
@@ -14423,13 +14482,10 @@ class ChequePDCPage(BasePage):
             ("Outward Pending", f"₹{summary.get('outward_pending', 0):,.0f}", COLORS["warning"]),
             ("Bounced", str(summary.get("bounced_count", 0)), COLORS["danger"]),
         ]
-        for label, val, color in kpis:
-            card = self._card(kpi_row, pad=False)
-            card.pack(side="left", fill="x", expand=True, padx=4, pady=2)
-            ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=18, weight="bold"),
-                         text_color=color).pack(pady=(8, 0))
-            ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=10),
-                         text_color=COLORS["text_dim"]).pack(pady=(0, 8))
+        for i in range(4):
+            kpi_row.columnconfigure(i, weight=1)
+        for i, (label, val, color) in enumerate(kpis):
+            self._card(kpi_row, label, val, color).grid(row=0, column=i, padx=4, sticky="ew")
 
         self._tabs = ctk.CTkTabview(self)
         self._tabs.pack(fill="both", expand=True, padx=20, pady=(0, 10))

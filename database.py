@@ -1786,9 +1786,26 @@ def get_account_transactions(account_id, from_date=None, to_date=None):
 
 
 def get_pl_report(from_date, to_date):
-    """Returns dict with income list, expenses list, totals, net_profit."""
+    """Returns comprehensive P&L combining direct invoice/purchase data with ledger accounts."""
     with get_connection() as conn:
-        income = conn.execute("""
+        inv = conn.execute("""
+            SELECT COALESCE(SUM(subtotal), 0)    AS net_sales,
+                   COALESCE(SUM(grand_total), 0) AS gross_sales,
+                   COALESCE(SUM(cgst_total + sgst_total + igst_total), 0) AS gst_collected,
+                   COUNT(*) AS invoice_count
+            FROM invoices
+            WHERE invoice_date BETWEEN ? AND ?
+              AND status NOT IN ('Cancelled')
+        """, (from_date, to_date)).fetchone()
+
+        pur = conn.execute("""
+            SELECT COALESCE(SUM(subtotal), 0)    AS purchase_cost,
+                   COALESCE(SUM(grand_total), 0) AS purchase_total
+            FROM purchases
+            WHERE bill_date BETWEEN ? AND ?
+        """, (from_date, to_date)).fetchone()
+
+        other_income = conn.execute("""
             SELECT la.name,
                    COALESCE(SUM(jl.credit), 0) - COALESCE(SUM(jl.debit), 0) AS amount
             FROM ledger_accounts la
@@ -1810,14 +1827,40 @@ def get_pl_report(from_date, to_date):
             GROUP BY la.id ORDER BY la.code
         """, (from_date, to_date)).fetchall()
 
-    total_income   = sum(r["amount"] for r in income)
-    total_expenses = sum(r["amount"] for r in expenses)
+    net_sales     = float(inv["net_sales"]     or 0)
+    gross_sales   = float(inv["gross_sales"]   or 0)
+    gst_collected = float(inv["gst_collected"] or 0)
+    invoice_count = int(  inv["invoice_count"] or 0)
+    purchase_cost = float(pur["purchase_cost"] or 0)
+
+    other_income_rows = [(r["name"], float(r["amount"] or 0)) for r in other_income]
+    expense_rows      = [(r["name"], float(r["amount"] or 0)) for r in expenses]
+
+    total_other_income        = sum(a for _, a in other_income_rows if a > 0)
+    total_operating_expenses  = sum(a for _, a in expense_rows      if a > 0)
+
+    gross_profit = net_sales - purchase_cost
+    net_profit   = gross_profit + total_other_income - total_operating_expenses
+    gross_margin = (gross_profit / net_sales * 100) if net_sales else 0.0
+
     return {
-        "income":          [(r["name"], r["amount"]) for r in income],
-        "expenses":        [(r["name"], r["amount"]) for r in expenses],
-        "total_income":    total_income,
-        "total_expenses":  total_expenses,
-        "net_profit":      total_income - total_expenses,
+        "net_sales":                net_sales,
+        "gross_sales":              gross_sales,
+        "gst_collected":            gst_collected,
+        "invoice_count":            invoice_count,
+        "purchase_cost":            purchase_cost,
+        "gross_profit":             gross_profit,
+        "gross_margin":             gross_margin,
+        "other_income":             other_income_rows,
+        "total_other_income":       total_other_income,
+        "operating_expenses":       expense_rows,
+        "total_operating_expenses": total_operating_expenses,
+        "net_profit":               net_profit,
+        # Legacy keys kept for export compatibility
+        "income":        other_income_rows,
+        "expenses":      expense_rows,
+        "total_income":  net_sales + total_other_income,
+        "total_expenses": purchase_cost + total_operating_expenses,
     }
 
 
@@ -3189,31 +3232,26 @@ def get_gstr3b(from_date, to_date):
 # ── P&L Monthly Trend ────────────────────────────────────────────────────────
 
 def get_pl_monthly(from_date, to_date):
-    """Return month-by-month income and expense totals between two dates."""
+    """Return month-by-month revenue and purchase cost totals between two dates."""
     with get_connection() as conn:
         inc = conn.execute("""
-            SELECT strftime('%Y-%m', je.entry_date) AS month,
-                   COALESCE(SUM(jl.credit),0) - COALESCE(SUM(jl.debit),0) AS amount
-            FROM journal_entry_lines jl
-            JOIN journal_entries je ON jl.journal_id = je.id
-            JOIN ledger_accounts la ON jl.account_id = la.id
-            WHERE la.account_type = 'Income'
-              AND je.entry_date BETWEEN ? AND ?
+            SELECT strftime('%Y-%m', invoice_date) AS month,
+                   COALESCE(SUM(subtotal), 0) AS amount
+            FROM invoices
+            WHERE invoice_date BETWEEN ? AND ?
+              AND status NOT IN ('Cancelled')
             GROUP BY month ORDER BY month
         """, (from_date, to_date)).fetchall()
         exp = conn.execute("""
-            SELECT strftime('%Y-%m', je.entry_date) AS month,
-                   COALESCE(SUM(jl.debit),0) - COALESCE(SUM(jl.credit),0) AS amount
-            FROM journal_entry_lines jl
-            JOIN journal_entries je ON jl.journal_id = je.id
-            JOIN ledger_accounts la ON jl.account_id = la.id
-            WHERE la.account_type = 'Expense'
-              AND je.entry_date BETWEEN ? AND ?
+            SELECT strftime('%Y-%m', bill_date) AS month,
+                   COALESCE(SUM(subtotal), 0) AS amount
+            FROM purchases
+            WHERE bill_date BETWEEN ? AND ?
             GROUP BY month ORDER BY month
         """, (from_date, to_date)).fetchall()
     months = sorted(set(r["month"] for r in inc) | set(r["month"] for r in exp))
-    inc_map = {r["month"]: r["amount"] for r in inc}
-    exp_map = {r["month"]: r["amount"] for r in exp}
+    inc_map = {r["month"]: float(r["amount"] or 0) for r in inc}
+    exp_map = {r["month"]: float(r["amount"] or 0) for r in exp}
     return [{"month": m, "income": inc_map.get(m, 0.0), "expense": exp_map.get(m, 0.0)}
             for m in months]
 
