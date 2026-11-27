@@ -16227,6 +16227,23 @@ class CashierApp(ctk.CTk):
 
 if __name__ == "__main__":
     import app_config
-    app_config.load()
+    cfg = app_config.load()
+
+    # ── License check ────────────────────────────────────────────────────────
+    _pg_url  = cfg.get("pg_url", "").strip()
+    _shop_id = cfg.get("shop_id", "").strip()
+    if _pg_url and _shop_id:
+        import license_manager as _lm
+        _ok, _msg = _lm.check_license(_pg_url, _shop_id)
+        if not _ok:
+            import tkinter as _tk
+            from tkinter import messagebox as _mb
+            _root = _tk.Tk()
+            _root.withdraw()
+            _mb.showerror("License Error — StockAccounts Pro", _msg)
+            _root.destroy()
+            sys.exit(1)
+    # ─────────────────────────────────────────────────────────────────────────
+
     login = LoginWindow()
     login.mainloop()
