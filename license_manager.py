@@ -3,6 +3,7 @@ License validation for StockAccounts Pro.
 Called at startup; exits the process if the license is invalid.
 """
 import hashlib
+import hmac as _hmac
 import json
 import os
 import socket
@@ -10,6 +11,8 @@ import sys
 import uuid
 from datetime import datetime, timedelta
 from typing import Tuple
+
+_CACHE_SECRET = b"SAP_lic_7f3a9c2e4b8d1f6a"  # embedded signing key
 
 _GRACE_DAYS = 3
 
@@ -35,12 +38,19 @@ def _read_cache() -> dict:
         return {}
 
 
+def _sign(shop_id: str, machine_id: str, validated_at: str) -> str:
+    msg = f"{shop_id}:{machine_id}:{validated_at}".encode()
+    return _hmac.new(_CACHE_SECRET, msg, hashlib.sha256).hexdigest()
+
+
 def _write_cache(shop_id: str, machine_id: str) -> None:
     try:
+        validated_at = datetime.now().isoformat()
         data = {
             "shop_id": shop_id,
             "machine_id": machine_id,
-            "validated_at": datetime.now().isoformat(),
+            "validated_at": validated_at,
+            "sig": _sign(shop_id, machine_id, validated_at),
         }
         with open(_CACHE_FILE, "w") as f:
             json.dump(data, f)
@@ -55,7 +65,15 @@ def _cache_valid(shop_id: str, machine_id: str) -> bool:
     if cache.get("machine_id") != machine_id:
         return False
     try:
-        validated_at = datetime.fromisoformat(cache["validated_at"])
+        validated_at_str = cache.get("validated_at", "")
+        validated_at = datetime.fromisoformat(validated_at_str)
+        # Reject future-dated timestamps (clock manipulation)
+        if validated_at > datetime.now():
+            return False
+        # Verify HMAC — reject any manually edited cache
+        expected = _sign(shop_id, machine_id, validated_at_str)
+        if not _hmac.compare_digest(cache.get("sig", ""), expected):
+            return False
         return datetime.now() - validated_at < timedelta(days=_GRACE_DAYS)
     except Exception:
         return False
