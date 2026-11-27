@@ -2,19 +2,25 @@
 License validation for StockAccounts Pro.
 Called at startup; exits the process if the license is invalid.
 """
+import base64
 import hashlib
-import hmac as _hmac
 import json
 import os
+import re
 import socket
 import sys
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 from typing import Tuple
 
-_CACHE_SECRET = b"SAP_lic_7f3a9c2e4b8d1f6a"  # embedded signing key
-
 _GRACE_DAYS = 3
+
+# Ed25519 public key (DER/SPKI, 44 bytes, hex).
+# Matching private key lives in Supabase secret ED25519_PRIVATE_KEY_B64 — never in the binary.
+_PUB_KEY_HEX = (
+    "302a300506032b6570032100"
+    "390d3e64d3706956ab9f1b176d0ffad05a1fbf8e484d36e3f19a037d3b69359f"
+)
 
 if getattr(sys, "frozen", False):
     _APP_DIR = os.path.dirname(sys.executable)
@@ -38,24 +44,58 @@ def _read_cache() -> dict:
         return {}
 
 
-def _sign(shop_id: str, machine_id: str, validated_at: str) -> str:
-    msg = f"{shop_id}:{machine_id}:{validated_at}".encode()
-    return _hmac.new(_CACHE_SECRET, msg, hashlib.sha256).hexdigest()
-
-
-def _write_cache(shop_id: str, machine_id: str) -> None:
+def _write_cache(shop_id: str, machine_id: str, token: str, expires_at: str) -> None:
     try:
-        validated_at = datetime.now().isoformat()
         data = {
             "shop_id": shop_id,
             "machine_id": machine_id,
-            "validated_at": validated_at,
-            "sig": _sign(shop_id, machine_id, validated_at),
+            "expires_at": expires_at,
+            "token": token,
         }
         with open(_CACHE_FILE, "w") as f:
             json.dump(data, f)
     except Exception:
         pass
+
+
+def _extract_project_ref(pg_url: str) -> str:
+    m = re.search(r'://postgres\.([a-z0-9]+)', pg_url)
+    return m.group(1) if m else ""
+
+
+def _get_signed_token(shop_id: str, machine_id: str, pg_url: str) -> dict:
+    """Call the sign-license Edge Function to get a server-signed token."""
+    try:
+        project_ref = _extract_project_ref(pg_url)
+        if not project_ref:
+            return {}
+        url = f"https://{project_ref}.supabase.co/functions/v1/sign-license"
+        import requests as _req
+        resp = _req.post(
+            url,
+            json={"shop_id": shop_id, "machine_id": machine_id},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return {}
+
+
+def _verify_token(token: str, shop_id: str, machine_id: str, expires_at: str) -> bool:
+    """Verify Ed25519 signature. Returns False on any failure."""
+    try:
+        from Crypto.PublicKey import ECC
+        from Crypto.Signature import eddsa
+        pub_key = ECC.import_key(bytes.fromhex(_PUB_KEY_HEX))
+        verifier = eddsa.new(pub_key, "rfc8032")
+        message = f"{shop_id}:{machine_id}:{expires_at}".encode()
+        sig = base64.b64decode(token)
+        verifier.verify(message, sig)
+        return True
+    except Exception:
+        return False
 
 
 def _cache_valid(shop_id: str, machine_id: str) -> bool:
@@ -65,16 +105,14 @@ def _cache_valid(shop_id: str, machine_id: str) -> bool:
     if cache.get("machine_id") != machine_id:
         return False
     try:
-        validated_at_str = cache.get("validated_at", "")
-        validated_at = datetime.fromisoformat(validated_at_str)
-        # Reject future-dated timestamps (clock manipulation)
-        if validated_at > datetime.now():
+        expires_at = cache.get("expires_at", "")
+        token = cache.get("token", "")
+        if not expires_at or not token:
             return False
-        # Verify HMAC — reject any manually edited cache
-        expected = _sign(shop_id, machine_id, validated_at_str)
-        if not _hmac.compare_digest(cache.get("sig", ""), expected):
+        expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        if datetime.now(timezone.utc) > expires_dt:
             return False
-        return datetime.now() - validated_at < timedelta(days=_GRACE_DAYS)
+        return _verify_token(token, shop_id, machine_id, expires_at)
     except Exception:
         return False
 
@@ -124,7 +162,6 @@ def check_license(pg_url: str, shop_id: str) -> Tuple[bool, str]:
         # Machine ID check / first-run lock
         stored = row.get("machine_id")
         if not stored:
-            # First run — lock to this machine
             cur.execute(
                 "UPDATE licenses SET machine_id = %s, last_seen = NOW() WHERE shop_id = %s",
                 (machine_id, shop_id),
@@ -144,11 +181,15 @@ def check_license(pg_url: str, shop_id: str) -> Tuple[bool, str]:
         conn.commit()
         conn.close()
 
-        _write_cache(shop_id, machine_id)
+        # Obtain a server-signed token for the offline grace period
+        signed = _get_signed_token(shop_id, machine_id, pg_url)
+        if signed.get("token") and signed.get("expires_at"):
+            _write_cache(shop_id, machine_id, signed["token"], signed["expires_at"])
+
         return True, "OK"
 
     except Exception:
-        # Network / DB unreachable — fall back to grace period cache
+        # Network / DB unreachable — fall back to grace-period cache
         if _cache_valid(shop_id, machine_id):
             return True, "offline"
         return False, (
