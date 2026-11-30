@@ -335,6 +335,131 @@ class GlobalSearchPopup(ctk.CTkToplevel):
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 
+# ── Activation Window ─────────────────────────────────────────────────────────
+
+class ActivationWindow(ctk.CTk):
+    """Shown on first run when no config.json exists. Client enters their activation key."""
+
+    def __init__(self):
+        super().__init__()
+        self.title("Bivault — Activation")
+        self.geometry("460x540")
+        self.resizable(False, False)
+        self._activated = False
+        self._build()
+
+    def _build(self):
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        card = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=16)
+        card.grid(row=0, column=0, padx=40, pady=40, sticky="nsew")
+        card.grid_columnconfigure(0, weight=1)
+
+        # Logo
+        import os as _os, sys as _sys
+        from PIL import Image as _PILImage
+        _base = _sys._MEIPASS if getattr(_sys, "frozen", False) else _os.path.dirname(_os.path.abspath(__file__))
+        _logo_path = _os.path.join(_base, "assets", "bivault_logo.png")
+        if _os.path.exists(_logo_path):
+            _pil = _PILImage.open(_logo_path).resize((160, 120), _PILImage.LANCZOS)
+            self._logo_img = ctk.CTkImage(light_image=_pil, dark_image=_pil, size=(160, 120))
+            _wrap = ctk.CTkFrame(card, fg_color="white", corner_radius=10)
+            _wrap.grid(row=0, column=0, pady=(24, 2))
+            ctk.CTkLabel(_wrap, image=self._logo_img, text="").pack(padx=6, pady=6)
+        else:
+            ctk.CTkLabel(card, text="Bivault", font=ctk.CTkFont(size=26, weight="bold"),
+                         text_color="#e94560").grid(row=0, column=0, pady=(32, 2))
+
+        ctk.CTkLabel(card, text="Activate Your License",
+                     font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color="#e2e8f0").grid(row=1, column=0, pady=(8, 2))
+
+        # Machine ID display
+        import license_manager as _lm
+        _mid = _lm.get_machine_id()
+        _mid_display = "-".join([_mid[i:i+8] for i in range(0, 32, 8)])
+
+        mid_frame = ctk.CTkFrame(card, fg_color="#0d1424", corner_radius=8)
+        mid_frame.grid(row=2, column=0, padx=32, pady=(12, 4), sticky="ew")
+        mid_frame.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(mid_frame, text="Your Machine ID",
+                     font=ctk.CTkFont(size=10), text_color="#64748b").grid(
+                         row=0, column=0, columnspan=2, padx=12, pady=(8, 0), sticky="w")
+        self._mid_label = ctk.CTkLabel(
+            mid_frame, text=_mid_display,
+            font=ctk.CTkFont(family="Courier", size=12, weight="bold"),
+            text_color="#0d9488",
+        )
+        self._mid_label.grid(row=1, column=0, padx=12, pady=(2, 8), sticky="w")
+        ctk.CTkButton(
+            mid_frame, text="Copy", width=56, height=24,
+            font=ctk.CTkFont(size=11), fg_color="#1a2235", hover_color="#243044",
+            command=lambda: (self.clipboard_clear(), self.clipboard_append(_mid),
+                             self._copy_btn.configure(text="Copied!"),
+                             self.after(1500, lambda: self._copy_btn.configure(text="Copy"))),
+        ).grid(row=1, column=1, padx=(4, 12), pady=(2, 8))
+        self._copy_btn = mid_frame.winfo_children()[-1]
+
+        ctk.CTkLabel(card, text="Share this ID with Bivault support to receive your key.",
+                     font=ctk.CTkFont(size=10), text_color="#4a6080",
+                     wraplength=340).grid(row=3, column=0, padx=32, pady=(0, 16))
+
+        # Key entry
+        ctk.CTkLabel(card, text="Activation Key", anchor="w",
+                     text_color="#ecf0f1").grid(row=4, column=0, sticky="w", padx=32)
+        self._key_var = ctk.StringVar()
+        self._key_entry = ctk.CTkEntry(
+            card, textvariable=self._key_var,
+            placeholder_text="XXXX-XXXX-XXXX-XXXX",
+            width=360, height=42,
+            font=ctk.CTkFont(family="Courier", size=13),
+        )
+        self._key_entry.grid(row=5, column=0, padx=32, pady=(4, 8))
+
+        self._err_label = ctk.CTkLabel(
+            card, text="", text_color="#e74c3c",
+            font=ctk.CTkFont(size=11), wraplength=360)
+        self._err_label.grid(row=6, column=0, pady=(0, 4))
+
+        self._btn = ctk.CTkButton(
+            card, text="Activate",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            height=44, width=360,
+            fg_color="#0d9488", hover_color="#0a7a70",
+            command=self._activate,
+        )
+        self._btn.grid(row=7, column=0, padx=32, pady=(0, 24))
+
+        self._key_entry.bind("<Return>", lambda e: self._activate())
+        self.after(100, self._key_entry.focus)
+
+    def _activate(self):
+        key = self._key_var.get().strip()
+        if not key:
+            self._err_label.configure(text="Please enter your activation key.")
+            return
+
+        self._btn.configure(state="disabled", text="Activating…")
+        self._err_label.configure(text="")
+        self.update()
+
+        import license_manager as _lm
+        ok, msg, data = _lm.activate(key)
+
+        if not ok:
+            self._err_label.configure(text=msg)
+            self._btn.configure(state="normal", text="Activate")
+            return
+
+        # Write config.json
+        import app_config as _ac
+        _ac.set_pg_credentials(data["pg_url"], str(data["shop_id"]))
+
+        self._activated = True
+        self.destroy()
+
+
 # ── Login Window ─────────────────────────────────────────────────────────────
 
 class LoginWindow(ctk.CTk):
@@ -16238,6 +16363,16 @@ class CashierApp(ctk.CTk):
 
 if __name__ == "__main__":
     import app_config
+
+    # ── Activation (first run — no config.json) ───────────────────────────────
+    _cfg_check = app_config.load()
+    if not (_cfg_check.get("pg_url", "").strip() and _cfg_check.get("shop_id", "").strip()):
+        _act_win = ActivationWindow()
+        _act_win.mainloop()
+        if not _act_win._activated:
+            sys.exit(0)
+
+    # Reload config after activation (may have just been written)
     cfg = app_config.load()
 
     # ── License check (fail closed) ──────────────────────────────────────────
@@ -16253,10 +16388,7 @@ if __name__ == "__main__":
     _pg_url  = cfg.get("pg_url", "").strip()
     _shop_id = cfg.get("shop_id", "").strip()
     if not (_pg_url and _shop_id):
-        _license_error(
-            "License not configured.\n"
-            "Contact support to receive your activation file."
-        )
+        _license_error("Activation did not complete.\nPlease restart and try again.")
 
     import license_manager as _lm
     _ok, _msg = _lm.check_license(_pg_url, _shop_id)

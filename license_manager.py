@@ -2,6 +2,8 @@
 License validation for Bivault.
 Called at startup; exits the process if the license is invalid.
 """
+# Supabase project endpoint (not a secret — just the API base URL)
+_SUPABASE_PROJECT_REF = "fxrkulyjyutzsuwdwwsf"
 import base64
 import hashlib
 import json
@@ -115,6 +117,29 @@ def _cache_valid(shop_id: str, machine_id: str) -> bool:
         return _verify_token(token, shop_id, machine_id, expires_at)
     except Exception:
         return False
+
+
+def activate(activation_key: str) -> Tuple[bool, str, dict]:
+    """
+    Call the activate-license Edge Function with an activation key.
+    Returns (True, "OK", {shop_id, pg_url, client_name, plan}) on success,
+    or (False, error_message, {}) on failure.
+    """
+    machine_id = get_machine_id()
+    try:
+        import requests as _req
+        url = f"https://{_SUPABASE_PROJECT_REF}.supabase.co/functions/v1/activate-license"
+        resp = _req.post(
+            url,
+            json={"activation_key": activation_key.strip(), "machine_id": machine_id},
+            timeout=15,
+        )
+        data = resp.json()
+        if resp.status_code == 200:
+            return True, "OK", data
+        return False, data.get("error", "Activation failed. Please try again."), {}
+    except Exception as exc:
+        return False, f"Cannot reach activation server.\nCheck your internet connection and try again.\n({exc})", {}
 
 
 def check_license(pg_url: str, shop_id: str) -> Tuple[bool, str]:
