@@ -355,9 +355,10 @@ class LoginWindow(ctk.CTk):
         card.grid(row=0, column=0, padx=40, pady=40, sticky="nsew")
         card.grid_columnconfigure(0, weight=1)
 
-        import os as _os
+        import os as _os, sys as _sys
         from PIL import Image as _PILImage
-        _logo_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "assets", "bivault_logo.png")
+        _base = _sys._MEIPASS if getattr(_sys, "frozen", False) else _os.path.dirname(_os.path.abspath(__file__))
+        _logo_path = _os.path.join(_base, "assets", "bivault_logo.png")
         if _os.path.exists(_logo_path):
             _pil = _PILImage.open(_logo_path).resize((200, 150), _PILImage.LANCZOS)
             self._login_logo_img = ctk.CTkImage(light_image=_pil, dark_image=_pil, size=(200, 150))
