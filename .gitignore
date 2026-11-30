@@ -21,6 +21,7 @@ __pycache__/
 build/
 dist/
 *.spec
+!bivault.spec
 
 # Python installer / large binaries
 *.exe
