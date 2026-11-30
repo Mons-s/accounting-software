@@ -1,5 +1,5 @@
 """
-License validation for StockAccounts Pro.
+License validation for Bivault.
 Called at startup; exits the process if the license is invalid.
 """
 import base64

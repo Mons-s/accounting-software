@@ -67,7 +67,7 @@ class App(ctk.CTk):
     def __init__(self, current_user: dict):
         super().__init__()
         self.current_user = current_user
-        self.title("StockAccounts Pro")
+        self.title("Bivault")
         self.geometry("1280x800")
         self.minsize(1100, 700)
 
@@ -252,7 +252,7 @@ class App(ctk.CTk):
             notification.notify(
                 title="⚠ Low Stock Alert",
                 message=f"{len(alerts)} product(s) are running low on stock!",
-                app_name="StockAccounts Pro",
+                app_name="Bivault",
                 timeout=8,
             )
         except Exception:
@@ -342,7 +342,7 @@ class LoginWindow(ctk.CTk):
         super().__init__()
         db.initialize_db()
         db.seed_demo_data()
-        self.title("StockAccounts Pro — Login")
+        self.title("Bivault — Login")
         self.geometry("420x480")
         self.resizable(False, False)
         self._build()
@@ -355,15 +355,25 @@ class LoginWindow(ctk.CTk):
         card.grid(row=0, column=0, padx=40, pady=40, sticky="nsew")
         card.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
-            card, text="📊 StockAccounts Pro",
-            font=ctk.CTkFont(size=22, weight="bold"),
-            text_color="#e94560",
-        ).grid(row=0, column=0, pady=(32, 4))
+        import os as _os
+        from PIL import Image as _PILImage
+        _logo_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "assets", "bivault_logo.png")
+        if _os.path.exists(_logo_path):
+            _pil = _PILImage.open(_logo_path).resize((200, 150), _PILImage.LANCZOS)
+            self._login_logo_img = ctk.CTkImage(light_image=_pil, dark_image=_pil, size=(200, 150))
+            _logo_wrap = ctk.CTkFrame(card, fg_color="white", corner_radius=12)
+            _logo_wrap.grid(row=0, column=0, pady=(24, 2))
+            ctk.CTkLabel(_logo_wrap, image=self._login_logo_img, text="").pack(padx=6, pady=6)
+        else:
+            ctk.CTkLabel(
+                card, text="Bivault",
+                font=ctk.CTkFont(size=26, weight="bold"),
+                text_color="#e94560",
+            ).grid(row=0, column=0, pady=(32, 2))
 
         ctk.CTkLabel(
-            card, text="Sign in to continue",
-            font=ctk.CTkFont(size=13),
+            card, text="Business Made Smarter",
+            font=ctk.CTkFont(size=12),
             text_color="#95a5a6",
         ).grid(row=1, column=0, pady=(0, 24))
 
@@ -719,12 +729,12 @@ class Sidebar(ctk.CTkFrame):
                             fg_color=COLORS["accent"])
         mark.pack(side="left")
         mark.pack_propagate(False)
-        ctk.CTkLabel(mark, text="SA", font=ctk.CTkFont(size=13, weight="bold"),
+        ctk.CTkLabel(mark, text="BV", font=ctk.CTkFont(size=13, weight="bold"),
                      text_color="#fff").pack(expand=True)
 
         nm = ctk.CTkFrame(logo_frame, fg_color="transparent")
         nm.pack(side="left", padx=(10, 0))
-        ctk.CTkLabel(nm, text="StockAccounts Pro",
+        ctk.CTkLabel(nm, text="Bivault",
                      font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=COLORS["text"]).pack(anchor="w")
         ctk.CTkLabel(nm, text=f"v2.0  ·  {role_l}",
@@ -16235,7 +16245,7 @@ if __name__ == "__main__":
         from tkinter import messagebox as _mb
         _root = _tk.Tk()
         _root.withdraw()
-        _mb.showerror("License Error — StockAccounts Pro", msg)
+        _mb.showerror("License Error — Bivault", msg)
         _root.destroy()
         sys.exit(1)
 
