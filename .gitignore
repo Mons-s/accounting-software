@@ -23,6 +23,11 @@ dist/
 *.spec
 !bivault.spec
 
+# Installer output (large binary — don't commit)
+installer/
+# Keep the .iss script in source control
+!bivault_installer.iss
+
 # Python installer / large binaries
 *.exe
 *.msi
