@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Tuple
 
-_GRACE_DAYS = 3
+_GRACE_DAYS = 30
 
 # Ed25519 public key (DER/SPKI, 44 bytes, hex).
 # Matching private key lives in Supabase secret ED25519_PRIVATE_KEY_B64 — never in the binary.
@@ -46,13 +46,15 @@ def _read_cache() -> dict:
         return {}
 
 
-def _write_cache(shop_id: str, machine_id: str, token: str, expires_at: str) -> None:
+def _write_cache(shop_id: str, machine_id: str, token: str = "", expires_at: str = "") -> None:
     try:
+        existing = _read_cache()
         data = {
             "shop_id": shop_id,
             "machine_id": machine_id,
-            "expires_at": expires_at,
-            "token": token,
+            "expires_at": expires_at or existing.get("expires_at", ""),
+            "token": token or existing.get("token", ""),
+            "last_verified": datetime.now(timezone.utc).isoformat(),
         }
         with open(_CACHE_FILE, "w") as f:
             json.dump(data, f)
@@ -107,14 +109,25 @@ def _cache_valid(shop_id: str, machine_id: str) -> bool:
     if cache.get("machine_id") != machine_id:
         return False
     try:
+        now = datetime.now(timezone.utc)
         expires_at = cache.get("expires_at", "")
         token = cache.get("token", "")
-        if not expires_at or not token:
-            return False
-        expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-        if datetime.now(timezone.utc) > expires_dt:
-            return False
-        return _verify_token(token, shop_id, machine_id, expires_at)
+
+        # Primary path: valid signed token that hasn't expired
+        if expires_at and token:
+            expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if now <= expires_dt and _verify_token(token, shop_id, machine_id, expires_at):
+                return True
+
+        # Grace-period path: allow if Supabase was reachable within _GRACE_DAYS
+        last_verified = cache.get("last_verified", "")
+        if last_verified:
+            from datetime import timedelta
+            lv_dt = datetime.fromisoformat(last_verified.replace("Z", "+00:00"))
+            if now - lv_dt <= timedelta(days=_GRACE_DAYS):
+                return True
+
+        return False
     except Exception:
         return False
 
@@ -206,7 +219,10 @@ def check_license(pg_url: str, shop_id: str) -> Tuple[bool, str]:
         conn.commit()
         conn.close()
 
-        # Obtain a server-signed token for the offline grace period
+        # Always stamp last_verified so the grace period is anchored to this check
+        _write_cache(shop_id, machine_id)
+
+        # Also try to get a server-signed token (extends the primary path)
         signed = _get_signed_token(shop_id, machine_id, pg_url)
         if signed.get("token") and signed.get("expires_at"):
             _write_cache(shop_id, machine_id, signed["token"], signed["expires_at"])
