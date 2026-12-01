@@ -343,7 +343,7 @@ class ActivationWindow(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Bivault — Activation")
-        self.geometry("460x540")
+        self.geometry("460x620")
         self.resizable(False, False)
         self._activated = False
         self._build()
