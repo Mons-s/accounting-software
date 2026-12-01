@@ -9,7 +9,9 @@ import traceback
 from datetime import datetime
 
 if getattr(sys, "frozen", False):
-    _APP_DIR = os.path.dirname(sys.executable)
+    _base = os.environ.get("LOCALAPPDATA") or os.path.dirname(sys.executable)
+    _APP_DIR = os.path.join(_base, "Bivault")
+    os.makedirs(_APP_DIR, exist_ok=True)
 else:
     _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 

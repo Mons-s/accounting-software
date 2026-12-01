@@ -7,9 +7,12 @@ from datetime import datetime, timedelta
 
 import db_connection
 
-# When frozen by PyInstaller, store the DB next to the .exe, not in the temp bundle.
+# When frozen, store user data in %LOCALAPPDATA%\Bivault\ (writable by the user).
+# C:\Program Files\ is read-only for normal users even when the installer ran as admin.
 if getattr(sys, "frozen", False):
-    _app_dir = os.path.dirname(sys.executable)
+    _base = os.environ.get("LOCALAPPDATA") or os.path.dirname(sys.executable)
+    _app_dir = os.path.join(_base, "Bivault")
+    os.makedirs(_app_dir, exist_ok=True)
 else:
     _app_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -44,6 +47,7 @@ def initialize_db():
     # PostgreSQL: schema already lives in Supabase — skip SQLite DDL
     if getattr(conn, "is_pg", False):
         _seed_pg(conn)
+        conn.commit()
         conn.close()
         _seed_ledger_accounts()
         _seed_default_admin()
@@ -825,6 +829,12 @@ def _seed_ledger_accounts():
         ("5002", "Retained Earnings",    "Equity"),
     ]
     with get_connection() as conn:
+        # On PostgreSQL, skip if the table already has data — seeding is
+        # handled by Supabase migrations and avoids touching the sequence.
+        if getattr(conn, "is_pg", False):
+            row = conn.execute("SELECT COUNT(*) AS n FROM ledger_accounts").fetchone()
+            if row and row["n"] > 0:
+                return
         for code, name, atype in accounts:
             conn.execute(
                 "INSERT OR IGNORE INTO ledger_accounts (code,name,account_type,is_system) VALUES (?,?,?,1)",
@@ -865,10 +875,18 @@ def _seed_default_admin():
         if count and int(count[0]) > 0:
             return  # at least one account already exists
         otp = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
-        conn.execute(
-            "INSERT INTO users (username, full_name, password_hash, role) VALUES (?,?,?,?)",
-            ("admin", "Administrator", _hash_password(otp), "admin"),
-        )
+        if getattr(conn, "is_pg", False):
+            # PostgreSQL: RLS requires shop_id to match current_setting('app.shop_id').
+            # Must include shop_id explicitly since there's no trigger to set it.
+            conn.execute(
+                "INSERT INTO users (shop_id, username, full_name, password_hash, role) VALUES (?,?,?,?,?)",
+                (db_connection._shop_id, "admin", "Administrator", _hash_password(otp), "admin"),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO users (username, full_name, password_hash, role) VALUES (?,?,?,?)",
+                ("admin", "Administrator", _hash_password(otp), "admin"),
+            )
         conn.commit()
     print("=" * 60)
     print("FIRST-RUN SETUP: Admin account created.")
@@ -876,6 +894,13 @@ def _seed_default_admin():
     print(f"  Password : {otp}")
     print("Change this password immediately after first login.")
     print("=" * 60)
+    # Also write credentials to a file — stdout is invisible in a frozen GUI app.
+    try:
+        creds_path = os.path.join(os.path.dirname(db_connection.DB_PATH), "first_run_credentials.txt")
+        with open(creds_path, "w") as _f:
+            _f.write(f"Username: admin\nPassword: {otp}\n")
+    except Exception:
+        pass
 
 
 def authenticate_user(username: str, password: str):

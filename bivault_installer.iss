@@ -61,11 +61,12 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; \
   Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Clean up config and cache written by the app at runtime
-Type: files; Name: "{app}\config.json"
-Type: files; Name: "{app}\.lic"
-Type: files; Name: "{app}\accounting.db"
-Type: filesandordirs; Name: "{app}\Invoices"
-Type: filesandordirs; Name: "{app}\Backups"
-Type: files; Name: "{app}\crash_report.log"
-Type: files; Name: "{app}\crash_report.log.old"
+; Clean up user data written to %LOCALAPPDATA%\Bivault\ at runtime
+Type: files; Name: "{localappdata}\Bivault\config.json"
+Type: files; Name: "{localappdata}\Bivault\.lic"
+Type: files; Name: "{localappdata}\Bivault\accounting.db"
+Type: filesandordirs; Name: "{localappdata}\Bivault\Invoices"
+Type: filesandordirs; Name: "{localappdata}\Bivault\Backups"
+Type: files; Name: "{localappdata}\Bivault\crash_report.log"
+Type: files; Name: "{localappdata}\Bivault\crash_report.log.old"
+Type: dirifempty; Name: "{localappdata}\Bivault"

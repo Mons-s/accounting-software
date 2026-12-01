@@ -25,7 +25,9 @@ _PUB_KEY_HEX = (
 )
 
 if getattr(sys, "frozen", False):
-    _APP_DIR = os.path.dirname(sys.executable)
+    _base = os.environ.get("LOCALAPPDATA") or os.path.dirname(sys.executable)
+    _APP_DIR = os.path.join(_base, "Bivault")
+    os.makedirs(_APP_DIR, exist_ok=True)
 else:
     _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -177,6 +179,9 @@ def check_license(pg_url: str, shop_id: str) -> Tuple[bool, str]:
         conn = psycopg2.connect(pg_url, connect_timeout=8)
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute("SET search_path TO accounting, public")
+        # Set app.shop_id so RLS policies can filter correctly.
+        # SET LOCAL on a custom GUC needs no superuser privilege.
+        cur.execute("SELECT set_config('app.shop_id', %s, false)", (shop_id,))
 
         cur.execute("SELECT * FROM licenses WHERE shop_id = %s", (shop_id,))
         row = cur.fetchone()

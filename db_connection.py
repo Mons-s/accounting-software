@@ -24,7 +24,9 @@ import threading
 from typing import Optional
 
 if getattr(sys, "frozen", False):
-    _app_dir = os.path.dirname(sys.executable)
+    _base = os.environ.get("LOCALAPPDATA") or os.path.dirname(sys.executable)
+    _app_dir = os.path.join(_base, "Bivault")
+    os.makedirs(_app_dir, exist_ok=True)
 else:
     _app_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -269,9 +271,13 @@ def get_connection():
             cur = conn.cursor()
             # Set schema search path so queries find `accounting.*` tables
             cur.execute("SET search_path TO accounting, public")
-            # Store shop context for the trigger / future RLS policies
-            cur.execute("SET app.shop_id = %s", (_shop_id,))
-            conn.commit()
+            # Store shop context for RLS policies.
+            # NOTE: do NOT commit here — keeping the SET commands in the same open
+            # transaction as the caller's DML ensures the GUCs survive in
+            # PgBouncer transaction mode (committing would release the server
+            # connection back to the pool, losing the session GUCs on the next
+            # DML which may land on a different server connection).
+            cur.execute("SELECT set_config('app.shop_id', %s, false)", (_shop_id,))
             cur.close()
             _cloud_ok = True
             return _PgConnection(conn)
