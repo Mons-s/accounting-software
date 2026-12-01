@@ -16362,6 +16362,9 @@ class CashierApp(ctk.CTk):
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    import crash_handler as _ch
+    _ch.install()
+
     import app_config
 
     # ── Activation (first run — no config.json) ───────────────────────────────
@@ -16396,5 +16399,22 @@ if __name__ == "__main__":
         _license_error(_msg)
     # ─────────────────────────────────────────────────────────────────────────
 
+    # ── Update check (background, non-blocking) ──────────────────────────────
+    import auto_updater as _au
+
+    def _on_update_found(ver, url):
+        import tkinter as _tk
+        from tkinter import messagebox as _mb
+        root = _tk.Tk()
+        root.withdraw()
+        _mb.showinfo(
+            "Update Available — Bivault",
+            f"Bivault {ver} is now available.\n\n"
+            f"You are running version {_au.APP_VERSION}.\n\n"
+            f"Download the latest installer from:\n{url}",
+        )
+        root.destroy()
+
     login = LoginWindow()
+    login.after(10_000, lambda: _au.check_in_background(_on_update_found))
     login.mainloop()

@@ -48,7 +48,7 @@ Name: "quicklaunchicon"; Description: "{cm:CreateQuickLaunchIcon}"; GroupDescrip
 
 [Files]
 ; Bundle the entire PyInstaller output folder, excluding runtime-generated files
-Source: "{#SrcDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,.lic,accounting.db,Invoices,Backups"
+Source: "{#SrcDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,.lic,accounting.db,Invoices,Backups,crash_report.log,crash_report.log.old"
 
 [Icons]
 Name: "{group}\{#AppName}";           Filename: "{app}\{#AppExe}"
@@ -67,3 +67,5 @@ Type: files; Name: "{app}\.lic"
 Type: files; Name: "{app}\accounting.db"
 Type: filesandordirs; Name: "{app}\Invoices"
 Type: filesandordirs; Name: "{app}\Backups"
+Type: files; Name: "{app}\crash_report.log"
+Type: files; Name: "{app}\crash_report.log.old"
