@@ -895,9 +895,11 @@ def _seed_default_admin():
     print("Change this password immediately after first login.")
     print("=" * 60)
     # Also write credentials to a file — stdout is invisible in a frozen GUI app.
+    # Use owner-only permissions (0o600); delete this file after first login.
     try:
         creds_path = os.path.join(os.path.dirname(db_connection.DB_PATH), "first_run_credentials.txt")
-        with open(creds_path, "w") as _f:
+        fd = os.open(creds_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as _f:
             _f.write(f"Username: admin\nPassword: {otp}\n")
     except Exception:
         pass
