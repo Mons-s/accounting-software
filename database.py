@@ -829,12 +829,24 @@ def _seed_ledger_accounts():
         ("5002", "Retained Earnings",    "Equity"),
     ]
     with get_connection() as conn:
-        # On PostgreSQL, skip if the table already has data — seeding is
-        # handled by Supabase migrations and avoids touching the sequence.
         if getattr(conn, "is_pg", False):
+            # PostgreSQL: ledger_accounts is per-shop (RLS by shop_id).
+            # Check this shop's count; if already seeded, skip to avoid sequence hits.
             row = conn.execute("SELECT COUNT(*) AS n FROM ledger_accounts").fetchone()
             if row and row["n"] > 0:
                 return
+            # Must include shop_id — RLS WITH CHECK rejects rows where shop_id is NULL.
+            shop_id = db_connection._shop_id
+            for code, name, atype in accounts:
+                conn.execute(
+                    "INSERT INTO ledger_accounts"
+                    " (shop_id, code, name, account_type, is_system)"
+                    " VALUES (?, ?, ?, ?, 1) ON CONFLICT DO NOTHING",
+                    (shop_id, code, name, atype),
+                )
+            conn.commit()
+            return
+        # SQLite path
         for code, name, atype in accounts:
             conn.execute(
                 "INSERT OR IGNORE INTO ledger_accounts (code,name,account_type,is_system) VALUES (?,?,?,1)",
