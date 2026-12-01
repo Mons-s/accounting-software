@@ -109,25 +109,32 @@ def _cache_valid(shop_id: str, machine_id: str) -> bool:
     if cache.get("machine_id") != machine_id:
         return False
     try:
+        from datetime import timedelta
         now = datetime.now(timezone.utc)
         expires_at = cache.get("expires_at", "")
         token = cache.get("token", "")
 
-        # Primary path: valid signed token that hasn't expired
-        if expires_at and token:
-            expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-            if now <= expires_dt and _verify_token(token, shop_id, machine_id, expires_at):
-                return True
+        if not (expires_at and token):
+            return False
 
-        # Grace-period path: allow if Supabase was reachable within _GRACE_DAYS
-        last_verified = cache.get("last_verified", "")
-        if last_verified:
-            from datetime import timedelta
-            lv_dt = datetime.fromisoformat(last_verified.replace("Z", "+00:00"))
-            if now - lv_dt <= timedelta(days=_GRACE_DAYS):
-                return True
+        expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
 
-        return False
+        # Reject tokens with a future-dated expires_at beyond reasonable server drift
+        if expires_dt > now + timedelta(days=_GRACE_DAYS + 1):
+            return False
+
+        # Signature must always verify — this is the only trust anchor
+        if not _verify_token(token, shop_id, machine_id, expires_at):
+            return False
+
+        # Primary path: token not yet expired
+        if now <= expires_dt:
+            return True
+
+        # Grace-period path: token recently expired but signature is valid
+        # Window is anchored to the server-signed expires_at, not any client field
+        return now <= expires_dt + timedelta(days=_GRACE_DAYS)
+
     except Exception:
         return False
 
