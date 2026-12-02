@@ -4,6 +4,12 @@ Called at startup; exits the process if the license is invalid.
 """
 # Supabase project endpoint (not a secret — just the API base URL)
 _SUPABASE_PROJECT_REF = "fxrkulyjyutzsuwdwwsf"
+# Anon key: public-facing JWT for calling Edge Functions (not a database secret)
+_SUPABASE_ANON_KEY = (
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+    ".eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ4cmt1bHlqeXV0enN1d2R3d3NmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODcwMzE1NzksImV4cCI6MjEwMjYwNzU3OX0"
+    ".OBNkIk9DFop2DC4E3ncaUyM9O1jdfAwfpIs836d0lC0"
+)
 import base64
 import hashlib
 import json
@@ -77,9 +83,14 @@ def _get_signed_token(shop_id: str, machine_id: str, pg_url: str) -> dict:
             return {}
         url = f"https://{project_ref}.supabase.co/functions/v1/sign-license"
         import requests as _req
+        _headers = {
+            "apikey": _SUPABASE_ANON_KEY,
+            "Authorization": f"Bearer {_SUPABASE_ANON_KEY}",
+        }
         resp = _req.post(
             url,
             json={"shop_id": shop_id, "machine_id": machine_id},
+            headers=_headers,
             timeout=10,
         )
         if resp.status_code == 200:
@@ -151,9 +162,14 @@ def activate(activation_key: str) -> Tuple[bool, str, dict]:
     try:
         import requests as _req
         url = f"https://{_SUPABASE_PROJECT_REF}.supabase.co/functions/v1/activate-license"
+        _headers = {
+            "apikey": _SUPABASE_ANON_KEY,
+            "Authorization": f"Bearer {_SUPABASE_ANON_KEY}",
+        }
         resp = _req.post(
             url,
             json={"activation_key": activation_key.strip(), "machine_id": machine_id},
+            headers=_headers,
             timeout=15,
         )
         data = resp.json()
