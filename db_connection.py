@@ -271,13 +271,13 @@ def get_connection():
             cur = conn.cursor()
             # Set schema search path so queries find `accounting.*` tables
             cur.execute("SET search_path TO accounting, public")
-            # Store shop context for RLS policies.
-            # NOTE: do NOT commit here — keeping the SET commands in the same open
-            # transaction as the caller's DML ensures the GUCs survive in
-            # PgBouncer transaction mode (committing would release the server
-            # connection back to the pool, losing the session GUCs on the next
-            # DML which may land on a different server connection).
-            cur.execute("SELECT set_config('app.shop_id', %s, false)", (_shop_id,))
+            # Set shop context for RLS policies using is_local=true (transaction-local).
+            # Supabase PgBouncer runs server_reset_query (DISCARD ALL) before each
+            # client transaction, clearing any session-level GUCs (is_local=false).
+            # With is_local=true the GUC is scoped to the current transaction, which
+            # is exactly what we want: all DML on this connection happens before
+            # commit(), so the GUC is visible throughout and reverts cleanly after.
+            cur.execute("SELECT set_config('app.shop_id', %s, true)", (_shop_id,))
             cur.close()
             _cloud_ok = True
             return _PgConnection(conn)
