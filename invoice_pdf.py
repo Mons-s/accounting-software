@@ -180,7 +180,7 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
         [_p(invoice["client_name"], _style("cn", fontSize=10, fontName="Helvetica-Bold", textColor=C_DARK))],
         [_p(invoice["client_address"] or "", S_NORMAL)],
         [_p("GSTIN: " + (invoice["client_gstin"] or "Unregistered"), S_NORMAL)],
-        [_p("State: " + (invoice["client_state"] or "—"), S_NORMAL)],
+        [_p("Place of Supply: " + (invoice["client_state"] or "—"), S_NORMAL)],
         [_p(" | ".join(filter(None, [invoice.get("client_email", ""), invoice.get("client_phone", "")])), S_NORMAL)],
     ]
     client_tbl = Table(client_data, colWidths=[client_col])
@@ -260,6 +260,87 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
     ] + banded))
     story.append(item_tbl)
     story.append(Spacer(1, 4))
+
+    # ── HSN / SAC Tax Summary ─────────────────────────────────────────────────
+    _hsn_map: dict = {}
+    for _it in items:
+        _rate = float(_it["cgst_rate"] if is_intra else _it["igst_rate"])
+        _hk = (_it["hsn_code"] or "—", _rate)
+        if _hk not in _hsn_map:
+            _hsn_map[_hk] = {"taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0}
+        _hsn_map[_hk]["taxable"] += float(_it["taxable_value"] or 0)
+        if is_intra:
+            _hsn_map[_hk]["cgst"] += float(_it["cgst_amt"] or 0)
+            _hsn_map[_hk]["sgst"] += float(_it["sgst_amt"] or 0)
+        else:
+            _hsn_map[_hk]["igst"] += float(_it["igst_amt"] or 0)
+
+    if _hsn_map:
+        _S_HH  = _style("hdr_hsn",  fontSize=7, fontName="Helvetica-Bold", textColor=C_WHITE, alignment=TA_CENTER)
+        _S_HC  = _style("cell_hsnc", fontSize=7, alignment=TA_CENTER)
+        _S_HR  = _style("cell_hsnr", fontSize=7, alignment=TA_RIGHT)
+        _S_HRB = _style("cell_hsnrb", fontSize=7, fontName="Helvetica-Bold", alignment=TA_RIGHT)
+        if is_intra:
+            _hsn_hdr = ["HSN/SAC", "Taxable (₹)", "CGST%", "CGST (₹)", "SGST%", "SGST (₹)", "Total Tax (₹)"]
+            _hsn_cw  = [W*0.11, W*0.19, W*0.08, W*0.15, W*0.08, W*0.15, W*0.24]
+        else:
+            _hsn_hdr = ["HSN/SAC", "Taxable (₹)", "IGST%", "IGST (₹)", "Total Tax (₹)"]
+            _hsn_cw  = [W*0.15, W*0.26, W*0.10, W*0.25, W*0.24]
+
+        _hsn_rows = [[_p(h, _S_HH) for h in _hsn_hdr]]
+        for (_hcode, _hrate), _d in sorted(_hsn_map.items()):
+            if is_intra:
+                _hsn_rows.append([
+                    _p(_hcode, _S_HC),
+                    _p(f"{_d['taxable']:,.2f}", _S_HR),
+                    _p(f"{_hrate:g}%", _S_HC),
+                    _p(f"{_d['cgst']:,.2f}", _S_HR),
+                    _p(f"{_hrate:g}%", _S_HC),
+                    _p(f"{_d['sgst']:,.2f}", _S_HR),
+                    _p(f"{_d['cgst']+_d['sgst']:,.2f}", _S_HRB),
+                ])
+            else:
+                _hsn_rows.append([
+                    _p(_hcode, _S_HC),
+                    _p(f"{_d['taxable']:,.2f}", _S_HR),
+                    _p(f"{_hrate:g}%", _S_HC),
+                    _p(f"{_d['igst']:,.2f}", _S_HR),
+                    _p(f"{_d['igst']:,.2f}", _S_HRB),
+                ])
+
+        _t_tax = sum(_d["taxable"] for _d in _hsn_map.values())
+        if is_intra:
+            _t_cgst = sum(_d["cgst"] for _d in _hsn_map.values())
+            _t_sgst = sum(_d["sgst"] for _d in _hsn_map.values())
+            _hsn_rows.append([
+                _p("Total", _S_HRB), _p(f"{_t_tax:,.2f}", _S_HRB),
+                _p(""),              _p(f"{_t_cgst:,.2f}", _S_HRB),
+                _p(""),              _p(f"{_t_sgst:,.2f}", _S_HRB),
+                _p(f"{_t_cgst+_t_sgst:,.2f}", _S_HRB),
+            ])
+        else:
+            _t_igst = sum(_d["igst"] for _d in _hsn_map.values())
+            _hsn_rows.append([
+                _p("Total", _S_HRB), _p(f"{_t_tax:,.2f}", _S_HRB),
+                _p(""),              _p(f"{_t_igst:,.2f}", _S_HRB),
+                _p(f"{_t_igst:,.2f}", _S_HRB),
+            ])
+
+        _n_hsn = len(_hsn_rows)
+        _hsn_tbl = Table(_hsn_rows, colWidths=_hsn_cw, repeatRows=1)
+        _hsn_tbl.setStyle(_tbl_style([
+            ("BACKGROUND", (0, 0),         (-1, 0),         C_MID),
+            ("BACKGROUND", (0, _n_hsn-1),  (-1, _n_hsn-1),  C_LIGHT),
+            ("GRID",        (0, 0),         (-1, -1),         0.3, colors.HexColor("#ccc")),
+            ("LINEBELOW",   (0, 0),         (-1, 0),          1, C_ACCENT),
+            ("LINEABOVE",   (0, _n_hsn-1),  (-1, _n_hsn-1),   0.5, C_DARK),
+            ("FONTNAME",    (0, _n_hsn-1),  (-1, _n_hsn-1),   "Helvetica-Bold"),
+        ]))
+        story.append(_p("HSN / SAC Tax Summary",
+                        _style("hsn_ttl", fontSize=8, fontName="Helvetica-Bold", textColor=C_DARK)))
+        story.append(Spacer(1, 2))
+        story.append(_hsn_tbl)
+        story.append(Spacer(1, 6))
 
     # ── Tax summary ───────────────────────────────────────────────────────────
     tax_col_w = W * 0.5
