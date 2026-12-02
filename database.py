@@ -990,10 +990,17 @@ def get_or_create_walkin_client() -> int:
         ).fetchone()
         if row:
             return row["id"] if isinstance(row, dict) else row[0]
-        conn.execute(
-            "INSERT INTO clients (name, email, phone, address) VALUES (?,?,?,?)",
-            ("Walk-in Customer", "", "", ""),
-        )
+        if getattr(conn, "is_pg", False):
+            # PostgreSQL: RLS requires shop_id; clients has no DEFAULT for it.
+            conn.execute(
+                "INSERT INTO clients (shop_id, name, email, phone, address) VALUES (?,?,?,?,?)",
+                (db_connection._shop_id, "Walk-in Customer", "", "", ""),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO clients (name, email, phone, address) VALUES (?,?,?,?)",
+                ("Walk-in Customer", "", "", ""),
+            )
         conn.commit()
         row = conn.execute(
             "SELECT id FROM clients WHERE name = 'Walk-in Customer' LIMIT 1"
