@@ -884,38 +884,35 @@ def _seed_default_admin():
     Prints the one-time password to stdout so the operator can log in and
     change it immediately.
     """
-    import secrets, string
+    _DEFAULT_PASSWORD = "admin@123"
     with get_connection() as conn:
         count = conn.execute("SELECT COUNT(*) FROM users").fetchone()
         if count and int(count[0]) > 0:
             return  # at least one account already exists
-        otp = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
         if getattr(conn, "is_pg", False):
             # PostgreSQL: RLS requires shop_id to match current_setting('app.shop_id').
             # Must include shop_id explicitly since there's no trigger to set it.
             conn.execute(
                 "INSERT INTO users (shop_id, username, full_name, password_hash, role) VALUES (?,?,?,?,?)",
-                (db_connection._shop_id, "admin", "Administrator", _hash_password(otp), "admin"),
+                (db_connection._shop_id, "admin", "Administrator", _hash_password(_DEFAULT_PASSWORD), "admin"),
             )
         else:
             conn.execute(
                 "INSERT INTO users (username, full_name, password_hash, role) VALUES (?,?,?,?)",
-                ("admin", "Administrator", _hash_password(otp), "admin"),
+                ("admin", "Administrator", _hash_password(_DEFAULT_PASSWORD), "admin"),
             )
         conn.commit()
     print("=" * 60)
     print("FIRST-RUN SETUP: Admin account created.")
     print(f"  Username : admin")
-    print(f"  Password : {otp}")
-    print("Change this password immediately after first login.")
+    print(f"  Password : {_DEFAULT_PASSWORD}")
+    print("Change this password after first login.")
     print("=" * 60)
-    # Also write credentials to a file — stdout is invisible in a frozen GUI app.
-    # Use owner-only permissions (0o600); delete this file after first login.
     try:
         creds_path = os.path.join(os.path.dirname(db_connection.DB_PATH), "first_run_credentials.txt")
         fd = os.open(creds_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as _f:
-            _f.write(f"Username: admin\nPassword: {otp}\n")
+            _f.write(f"Username: admin\nPassword: {_DEFAULT_PASSWORD}\n")
     except Exception:
         pass
 
