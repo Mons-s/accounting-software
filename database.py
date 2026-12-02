@@ -837,6 +837,9 @@ def _seed_ledger_accounts():
                 return
             # Must include shop_id — RLS WITH CHECK rejects rows where shop_id is NULL.
             shop_id = db_connection._shop_id
+            # Set the GUC transaction-local so the RLS WITH CHECK policy sees it even
+            # if PgBouncer assigned a fresh server connection for this transaction.
+            conn.execute("SELECT set_config('app.shop_id', ?, true)", (shop_id,))
             for code, name, atype in accounts:
                 conn.execute(
                     "INSERT INTO ledger_accounts"
