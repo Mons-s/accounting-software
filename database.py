@@ -2839,6 +2839,73 @@ def get_vendor_ledger(vendor_id):
     return dict(vendor), rows
 
 
+# ── Vendor Aging ─────────────────────────────────────────────────────────────
+
+def get_vendor_aging(as_of_date=None):
+    """
+    Returns aging of unpaid purchase bills grouped by vendor.
+    Buckets: Current (not yet due), 1-30, 31-60, 61-90, 90+ days overdue.
+    as_of_date: 'YYYY-MM-DD' string, defaults to today.
+    """
+    import datetime as _dt
+    today = _dt.date.fromisoformat(as_of_date) if as_of_date else _dt.date.today()
+
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT p.id, p.bill_date, p.due_date, p.bill_number,
+                   p.grand_total, p.status,
+                   v.id AS vendor_id, COALESCE(v.name, '— No Vendor —') AS vendor_name
+            FROM purchases p
+            LEFT JOIN vendors v ON v.id = p.vendor_id
+            WHERE p.status = 'Unpaid'
+            ORDER BY v.name, p.bill_date
+        """).fetchall()
+
+    vendors = {}
+    for r in rows:
+        vid  = r["vendor_id"] or 0
+        vname = r["vendor_name"]
+        # Determine effective due date
+        due_str = r["due_date"] or r["bill_date"]
+        try:
+            due = _dt.date.fromisoformat(due_str)
+        except (ValueError, TypeError):
+            due = today
+        days_overdue = (today - due).days
+
+        if days_overdue <= 0:
+            bucket = "current"
+        elif days_overdue <= 30:
+            bucket = "1_30"
+        elif days_overdue <= 60:
+            bucket = "31_60"
+        elif days_overdue <= 90:
+            bucket = "61_90"
+        else:
+            bucket = "90plus"
+
+        if vid not in vendors:
+            vendors[vid] = {
+                "vendor_id":   vid,
+                "vendor_name": vname,
+                "current":  0.0, "1_30": 0.0, "31_60": 0.0,
+                "61_90":    0.0, "90plus": 0.0, "total": 0.0,
+                "bills":    [],
+            }
+        vendors[vid][bucket]  += r["grand_total"]
+        vendors[vid]["total"] += r["grand_total"]
+        vendors[vid]["bills"].append({
+            "bill_number":  r["bill_number"] or f"Bill #{r['id']}",
+            "bill_date":    r["bill_date"],
+            "due_date":     due_str,
+            "days_overdue": max(0, days_overdue),
+            "amount":       r["grand_total"],
+            "bucket":       bucket,
+        })
+
+    return sorted(vendors.values(), key=lambda x: -x["total"])
+
+
 # ── Purchase Orders ──────────────────────────────────────────────────────────
 
 def next_po_number() -> str:

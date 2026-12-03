@@ -127,7 +127,7 @@ class App(ctk.CTk):
                               "invoices", "payments", "purchase_orders", "alerts"})
     _ACCOUNTANT_PAGES = frozenset({
         "dashboard", "stock", "stock_valuation",
-        "invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "cdn", "tds",
+        "invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "vendor_aging", "cdn", "tds",
         "advances", "cheques", "expenses", "ledger",
         "fixed_assets", "payroll",
         "reports", "sales_summary", "item_movement", "balance_sheet",
@@ -162,6 +162,7 @@ class App(ctk.CTk):
                 "purchases": PurchasesPage,
                 "purchase_orders": PurchaseOrdersPage,
                 "vendor_ledger": VendorLedgerPage,
+                "vendor_aging":  VendorAgingPage,
                 "tds": TDSPage,
                 "cdn": CreditDebitNotesPage,
                 "godowns": GodownsPage,
@@ -770,6 +771,7 @@ class Sidebar(ctk.CTkFrame):
         ("purchases",      "⊠  Purchases"),
         ("purchase_orders","⊡  Purchase Orders"),
         ("vendor_ledger",  "≡  Vendor Ledger"),
+        ("vendor_aging",   "◎  Vendor Aging"),
         ("tds",            "◧  TDS Tracker"),
         ("cdn",            "◩  Credit/Debit Notes"),
         ("godowns",        "⊟  Godowns"),
@@ -798,7 +800,7 @@ class Sidebar(ctk.CTkFrame):
 
     NAV_SECTIONS = [
         ("MAIN",    ["dashboard", "orders", "stock", "stock_valuation", "clients"]),
-        ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "cdn", "tds"]),
+        ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "vendor_aging", "cdn", "tds"]),
         ("FINANCE", ["advances", "cheques", "expenses", "ledger"]),
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
@@ -8350,6 +8352,143 @@ class VendorLedgerPage(BasePage):
         ctk.CTkLabel(closing, text=f"₹ {outstanding:,.2f}", width=120,
                      font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=bal_c, anchor="w").pack(side="left", padx=8)
+
+
+# ── Vendor Aging Page ────────────────────────────────────────────────────────
+
+class VendorAgingPage(BasePage):
+
+    def refresh(self):
+        for w in self.winfo_children():
+            w.destroy()
+        self._header("Vendor Aging", "Overdue payables by vendor — how long bills have been unpaid")
+
+        # As-of date selector
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.pack(fill="x", padx=24, pady=(0, 8))
+        ctk.CTkLabel(top, text="As of date:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=12)).pack(side="left")
+        self._as_of_var = ctk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ctk.CTkEntry(top, textvariable=self._as_of_var, width=130, height=32,
+                     placeholder_text="YYYY-MM-DD").pack(side="left", padx=8)
+        ctk.CTkButton(top, text="Refresh", width=80, height=32,
+                      fg_color="#16213e", hover_color="#0f3460",
+                      command=self.refresh).pack(side="left")
+
+        data = db.get_vendor_aging(self._as_of_var.get().strip() or None)
+
+        # ── KPI tiles ─────────────────────────────────────────────────────────
+        total_overdue = sum(
+            d["1_30"] + d["31_60"] + d["61_90"] + d["90plus"] for d in data
+        )
+        total_current = sum(d["current"] for d in data)
+        total_all     = sum(d["total"]   for d in data)
+        vendor_count  = len(data)
+
+        sc = ctk.CTkFrame(self, fg_color="transparent")
+        sc.pack(fill="x", padx=24, pady=(0, 10))
+        for i in range(4):
+            sc.columnconfigure(i, weight=1)
+        for i, (title, val, color) in enumerate([
+            ("Vendors w/ Dues",  str(vendor_count),             "#8e44ad"),
+            ("Total Payable",    f"₹ {total_all:,.0f}",         "#3498db"),
+            ("Current (not due)",f"₹ {total_current:,.0f}",     "#2ecc71"),
+            ("Overdue",          f"₹ {total_overdue:,.0f}",     "#e74c3c"),
+        ]):
+            self._card(sc, title, val, color).grid(row=0, column=i, padx=6, sticky="ew")
+
+        # ── Summary table ─────────────────────────────────────────────────────
+        tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
+        tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
+
+        COLS = [
+            ("Vendor",        160), ("Total Due", 110),
+            ("Current",       100), ("1–30 Days", 100),
+            ("31–60 Days",    100), ("61–90 Days", 100),
+            ("90+ Days",      100),
+        ]
+        hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=0)
+        hdr.pack(fill="x")
+        for col, w in COLS:
+            ctk.CTkLabel(hdr, text=col, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#bdc3c7", width=w, anchor="w"
+                         ).pack(side="left", padx=8, pady=7)
+
+        body = ctk.CTkScrollableFrame(tbl, fg_color="transparent")
+        body.pack(fill="both", expand=True)
+
+        if not data:
+            ctk.CTkLabel(body, text="No unpaid bills — all payables are clear!",
+                         text_color="#2ecc71",
+                         font=ctk.CTkFont(size=13)).pack(pady=40)
+            return
+
+        BUCKET_COLORS = {
+            "current": "#2ecc71", "1_30": "#f39c12",
+            "31_60":   "#e67e22", "61_90": "#e74c3c", "90plus": "#c0392b",
+        }
+
+        for i, d in enumerate(data):
+            row_bg = "#1a1a2e" if i % 2 == 0 else "#0f1626"
+
+            # Summary row
+            row = ctk.CTkFrame(body, fg_color=row_bg, corner_radius=0, height=36)
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+
+            has_overdue = d["1_30"] + d["31_60"] + d["61_90"] + d["90plus"] > 0
+            name_color = "#e74c3c" if has_overdue else "#ecf0f1"
+
+            ctk.CTkLabel(row, text=d["vendor_name"][:22], width=160,
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=name_color, anchor="w").pack(side="left", padx=8)
+
+            for key, w, col in [
+                ("total",  110, "#ecf0f1"),
+                ("current", 100, BUCKET_COLORS["current"]),
+                ("1_30",    100, BUCKET_COLORS["1_30"]),
+                ("31_60",   100, BUCKET_COLORS["31_60"]),
+                ("61_90",   100, BUCKET_COLORS["61_90"]),
+                ("90plus",  100, BUCKET_COLORS["90plus"]),
+            ]:
+                val = d[key]
+                ctk.CTkLabel(row, text=f"₹ {val:,.0f}" if val > 0 else "—",
+                             width=w, font=ctk.CTkFont(size=11),
+                             text_color=col if val > 0 else "#555",
+                             anchor="w").pack(side="left", padx=8)
+
+            # Detail sub-rows (individual bills)
+            for b in d["bills"]:
+                bc = BUCKET_COLORS.get(b["bucket"], "#ecf0f1")
+                sub = ctk.CTkFrame(body, fg_color="#12122a", corner_radius=0, height=28)
+                sub.pack(fill="x")
+                sub.pack_propagate(False)
+                ctk.CTkLabel(sub,
+                             text=f"    └ {b['bill_number']}  |  Bill: {b['bill_date']}  |  Due: {b['due_date']}",
+                             width=370, font=ctk.CTkFont(size=10),
+                             text_color="#7f8c8d", anchor="w").pack(side="left", padx=8)
+                ctk.CTkLabel(sub,
+                             text=f"₹ {b['amount']:,.0f}",
+                             width=110, font=ctk.CTkFont(size=10),
+                             text_color=bc, anchor="w").pack(side="left", padx=8)
+                days_txt = f"{b['days_overdue']} days overdue" if b["days_overdue"] > 0 else "Not yet due"
+                ctk.CTkLabel(sub, text=days_txt, font=ctk.CTkFont(size=10),
+                             text_color=bc, anchor="w").pack(side="left", padx=8)
+
+        # Totals footer row
+        foot = ctk.CTkFrame(body, fg_color="#0f3460", corner_radius=0, height=36)
+        foot.pack(fill="x", pady=(4, 0))
+        foot.pack_propagate(False)
+        ctk.CTkLabel(foot, text="TOTAL", width=160,
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color="#ecf0f1", anchor="w").pack(side="left", padx=8)
+        for key, w in [("total", 110), ("current", 100), ("1_30", 100),
+                       ("31_60", 100), ("61_90", 100), ("90plus", 100)]:
+            val = sum(d[key] for d in data)
+            col = "#e74c3c" if key != "current" and val > 0 else "#2ecc71"
+            ctk.CTkLabel(foot, text=f"₹ {val:,.0f}" if val > 0 else "—",
+                         width=w, font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=col, anchor="w").pack(side="left", padx=8)
 
 
 # ── TDS Page ──────────────────────────────────────────────────────────────────
