@@ -127,7 +127,7 @@ class App(ctk.CTk):
                               "invoices", "payments", "purchase_orders", "alerts"})
     _ACCOUNTANT_PAGES = frozenset({
         "dashboard", "stock", "stock_valuation",
-        "invoices", "payments", "purchases", "purchase_orders", "cdn", "tds",
+        "invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "cdn", "tds",
         "advances", "cheques", "expenses", "ledger",
         "fixed_assets", "payroll",
         "reports", "sales_summary", "item_movement", "balance_sheet",
@@ -161,6 +161,7 @@ class App(ctk.CTk):
                 "payments": PaymentsPage,
                 "purchases": PurchasesPage,
                 "purchase_orders": PurchaseOrdersPage,
+                "vendor_ledger": VendorLedgerPage,
                 "tds": TDSPage,
                 "cdn": CreditDebitNotesPage,
                 "godowns": GodownsPage,
@@ -768,6 +769,7 @@ class Sidebar(ctk.CTkFrame):
         ("payments",       "◈  Payments Received"),
         ("purchases",      "⊠  Purchases"),
         ("purchase_orders","⊡  Purchase Orders"),
+        ("vendor_ledger",  "≡  Vendor Ledger"),
         ("tds",            "◧  TDS Tracker"),
         ("cdn",            "◩  Credit/Debit Notes"),
         ("godowns",        "⊟  Godowns"),
@@ -796,7 +798,7 @@ class Sidebar(ctk.CTkFrame):
 
     NAV_SECTIONS = [
         ("MAIN",    ["dashboard", "orders", "stock", "stock_valuation", "clients"]),
-        ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "cdn", "tds"]),
+        ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "cdn", "tds"]),
         ("FINANCE", ["advances", "cheques", "expenses", "ledger"]),
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
@@ -8203,6 +8205,151 @@ class ReceiveGoodsDialog(ctk.CTkToplevel):
         messagebox.showinfo("Done", "Goods received and purchase bill created!", parent=self)
         self.app.refresh_current()
         self.destroy()
+
+
+# ── Vendor Ledger Page ───────────────────────────────────────────────────────
+
+class VendorLedgerPage(BasePage):
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._vendor_id   = None
+        self._vendor_name = None
+
+    def refresh(self):
+        for w in self.winfo_children():
+            w.destroy()
+        self._header("Vendor Ledger", "All bills and payments per vendor with running balance")
+
+        vendors = db.get_all_vendors()
+
+        # ── Vendor selector ───────────────────────────────────────────────────
+        sel_bar = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        sel_bar.pack(fill="x", padx=24, pady=(0, 12))
+
+        ctk.CTkLabel(sel_bar, text="Select Vendor:",
+                     font=ctk.CTkFont(size=12), text_color="#95a5a6"
+                     ).pack(side="left", padx=12, pady=10)
+
+        vendor_names = [v["name"] for v in vendors]
+        if not vendor_names:
+            ctk.CTkLabel(sel_bar, text="No vendors found. Add vendors from Purchases page.",
+                         text_color="#e74c3c").pack(side="left", padx=8, pady=10)
+            return
+
+        vendor_map = {v["name"]: v["id"] for v in vendors}
+
+        # Keep previous selection if still valid, else default to first
+        if self._vendor_name not in vendor_map:
+            self._vendor_name = vendor_names[0]
+            self._vendor_id   = vendor_map[self._vendor_name]
+
+        v_var = ctk.StringVar(value=self._vendor_name)
+        cb = ctk.CTkComboBox(sel_bar, values=vendor_names, variable=v_var,
+                             width=260, height=34)
+        cb.pack(side="left", padx=8, pady=8)
+
+        def _on_select(*_):
+            name = v_var.get()
+            if name in vendor_map:
+                self._vendor_name = name
+                self._vendor_id   = vendor_map[name]
+                self.refresh()
+
+        v_var.trace_add("write", _on_select)
+
+        # ── Vendor info strip ─────────────────────────────────────────────────
+        vendor, rows = db.get_vendor_ledger(self._vendor_id)
+
+        if vendor:
+            info_parts = []
+            if vendor.get("gstin"):   info_parts.append(f"GSTIN: {vendor['gstin']}")
+            if vendor.get("phone"):   info_parts.append(f"Ph: {vendor['phone']}")
+            if vendor.get("email"):   info_parts.append(f"Email: {vendor['email']}")
+            if info_parts:
+                ctk.CTkLabel(sel_bar, text="  |  ".join(info_parts),
+                             font=ctk.CTkFont(size=11), text_color="#7f8c8d"
+                             ).pack(side="left", padx=16, pady=10)
+
+        # ── KPI tiles ─────────────────────────────────────────────────────────
+        total_billed  = sum(r["debit"]  for r in rows)
+        total_paid    = sum(r["credit"] for r in rows)
+        outstanding   = total_billed - total_paid
+        bill_count    = sum(1 for r in rows if r["type"] == "Bill")
+
+        sc = ctk.CTkFrame(self, fg_color="transparent")
+        sc.pack(fill="x", padx=24, pady=(0, 10))
+        for i in range(4):
+            sc.columnconfigure(i, weight=1)
+        for i, (title, val, color) in enumerate([
+            ("Total Bills",    str(bill_count),                    "#8e44ad"),
+            ("Total Billed",   f"₹ {total_billed:,.2f}",          "#3498db"),
+            ("Total Paid",     f"₹ {total_paid:,.2f}",            "#2ecc71"),
+            ("Outstanding",    f"₹ {outstanding:,.2f}",            "#e74c3c" if outstanding > 0 else "#2ecc71"),
+        ]):
+            self._card(sc, title, val, color).grid(row=0, column=i, padx=6, sticky="ew")
+
+        # ── Ledger table ──────────────────────────────────────────────────────
+        tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
+        tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
+
+        COLS = [("Date", 100), ("Type", 90), ("Reference / Bill #", 200),
+                ("Debit (Bills)", 130), ("Credit (Payments)", 140), ("Balance", 120)]
+        hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=0)
+        hdr.pack(fill="x")
+        for col, w in COLS:
+            ctk.CTkLabel(hdr, text=col, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#bdc3c7", width=w, anchor="w"
+                         ).pack(side="left", padx=8, pady=7)
+
+        body = ctk.CTkScrollableFrame(tbl, fg_color="transparent")
+        body.pack(fill="both", expand=True)
+
+        if not rows:
+            ctk.CTkLabel(body, text="No transactions found for this vendor.",
+                         text_color="#7f8c8d",
+                         font=ctk.CTkFont(size=13)).pack(pady=40)
+            return
+
+        for i, r in enumerate(rows):
+            row_bg = "#1a1a2e" if i % 2 == 0 else "#0f1626"
+            row = ctk.CTkFrame(body, fg_color=row_bg, corner_radius=0, height=36)
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+
+            is_payment = r["type"] == "Payment"
+            type_color = "#2ecc71" if is_payment else "#3498db"
+            bal_color  = "#e74c3c" if r["balance"] > 0 else "#2ecc71"
+
+            for val, w, color in [
+                (r["date"],       100, "#ecf0f1"),
+                (r["type"],        90, type_color),
+                (r["reference"],  200, "#ecf0f1"),
+                (f"₹ {r['debit']:,.2f}"  if r["debit"]  > 0 else "—", 130, "#e74c3c"),
+                (f"₹ {r['credit']:,.2f}" if r["credit"] > 0 else "—", 140, "#2ecc71"),
+                (f"₹ {r['balance']:,.2f}", 120, bal_color),
+            ]:
+                ctk.CTkLabel(row, text=str(val), font=ctk.CTkFont(size=11),
+                             text_color=color, width=w, anchor="w"
+                             ).pack(side="left", padx=8)
+
+        # Closing balance row
+        closing = ctk.CTkFrame(body, fg_color="#0f3460", corner_radius=0, height=36)
+        closing.pack(fill="x", pady=(4, 0))
+        closing.pack_propagate(False)
+        ctk.CTkLabel(closing, text="Closing Balance", width=390,
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color="#ecf0f1", anchor="w").pack(side="left", padx=8)
+        ctk.CTkLabel(closing, text=f"₹ {total_billed:,.2f}", width=130,
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color="#e74c3c", anchor="w").pack(side="left", padx=8)
+        ctk.CTkLabel(closing, text=f"₹ {total_paid:,.2f}", width=140,
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color="#2ecc71", anchor="w").pack(side="left", padx=8)
+        bal_c = "#e74c3c" if outstanding > 0 else "#2ecc71"
+        ctk.CTkLabel(closing, text=f"₹ {outstanding:,.2f}", width=120,
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color=bal_c, anchor="w").pack(side="left", padx=8)
 
 
 # ── TDS Page ──────────────────────────────────────────────────────────────────

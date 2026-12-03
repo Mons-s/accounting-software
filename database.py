@@ -2792,6 +2792,53 @@ def record_purchase_payment(purchase_id, amount, payment_date, payment_mode, ref
     update_purchase_status(purchase_id, "Paid")
 
 
+# ── Vendor Ledger ────────────────────────────────────────────────────────────
+
+def get_vendor_ledger(vendor_id):
+    """
+    Returns vendor info + list of ledger rows (bills and payments) with running balance.
+    Each row: date, type ('Bill'/'Payment'), reference, debit, credit, balance.
+    """
+    with get_connection() as conn:
+        vendor = conn.execute("SELECT * FROM vendors WHERE id=?", (vendor_id,)).fetchone()
+        if not vendor:
+            return None, []
+
+        purchases = conn.execute("""
+            SELECT p.id, p.bill_date AS date, p.bill_number, p.grand_total, p.status
+            FROM purchases p
+            WHERE p.vendor_id = ?
+            ORDER BY p.bill_date, p.id
+        """, (vendor_id,)).fetchall()
+
+    rows = []
+    balance = 0.0
+    for p in purchases:
+        # Bill row — increases what we owe (debit to purchases)
+        balance += p["grand_total"]
+        rows.append({
+            "date":      p["date"],
+            "type":      "Bill",
+            "reference": p["bill_number"] or f"Bill #{p['id']}",
+            "debit":     p["grand_total"],
+            "credit":    0.0,
+            "balance":   balance,
+        })
+        # If paid, add a payment row
+        if p["status"] == "Paid":
+            balance -= p["grand_total"]
+            rows.append({
+                "date":      p["date"],
+                "type":      "Payment",
+                "reference": p["bill_number"] or f"Bill #{p['id']}",
+                "debit":     0.0,
+                "credit":    p["grand_total"],
+                "balance":   balance,
+            })
+
+    return dict(vendor), rows
+
+
 # ── Purchase Orders ──────────────────────────────────────────────────────────
 
 def next_po_number() -> str:
