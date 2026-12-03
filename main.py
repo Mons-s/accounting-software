@@ -124,10 +124,10 @@ class App(ctk.CTk):
         self.current_page = None
 
     _STAFF_PAGES = frozenset({"dashboard", "orders", "stock", "clients",
-                              "invoices", "payments", "alerts"})
+                              "invoices", "payments", "purchase_orders", "alerts"})
     _ACCOUNTANT_PAGES = frozenset({
         "dashboard", "stock", "stock_valuation",
-        "invoices", "payments", "purchases", "cdn", "tds",
+        "invoices", "payments", "purchases", "purchase_orders", "cdn", "tds",
         "advances", "cheques", "expenses", "ledger",
         "fixed_assets", "payroll",
         "reports", "sales_summary", "item_movement", "balance_sheet",
@@ -160,6 +160,7 @@ class App(ctk.CTk):
                 "invoices": InvoicesPage,
                 "payments": PaymentsPage,
                 "purchases": PurchasesPage,
+                "purchase_orders": PurchaseOrdersPage,
                 "tds": TDSPage,
                 "cdn": CreditDebitNotesPage,
                 "godowns": GodownsPage,
@@ -766,6 +767,7 @@ class Sidebar(ctk.CTkFrame):
         ("invoices",       "◧  Invoices"),
         ("payments",       "◈  Payments Received"),
         ("purchases",      "⊠  Purchases"),
+        ("purchase_orders","⊡  Purchase Orders"),
         ("tds",            "◧  TDS Tracker"),
         ("cdn",            "◩  Credit/Debit Notes"),
         ("godowns",        "⊟  Godowns"),
@@ -794,7 +796,7 @@ class Sidebar(ctk.CTkFrame):
 
     NAV_SECTIONS = [
         ("MAIN",    ["dashboard", "orders", "stock", "stock_valuation", "clients"]),
-        ("SALES",   ["invoices", "payments", "purchases", "cdn", "tds"]),
+        ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "cdn", "tds"]),
         ("FINANCE", ["advances", "cheques", "expenses", "ledger"]),
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
@@ -7676,6 +7678,524 @@ class VendorsDialog(ctk.CTkToplevel):
         if messagebox.askyesno("Delete Vendor", f"Delete vendor '{name}'?"):
             db.delete_vendor(vid)
             self._populate()
+
+
+# ── Purchase Orders Page ──────────────────────────────────────────────────────
+
+class PurchaseOrdersPage(BasePage):
+
+    _RANGES = {
+        "This Month": lambda t: (t.replace(day=1).strftime("%Y-%m-%d"), t.strftime("%Y-%m-%d")),
+        "Last Month":  lambda t: (
+            (t.replace(day=1) - timedelta(days=1)).replace(day=1).strftime("%Y-%m-%d"),
+            (t.replace(day=1) - timedelta(days=1)).strftime("%Y-%m-%d")),
+        "This Year":   lambda t: (t.replace(month=1, day=1).strftime("%Y-%m-%d"), t.strftime("%Y-%m-%d")),
+        "All Time":    lambda t: ("2000-01-01", t.strftime("%Y-%m-%d")),
+    }
+    _STATUSES = ["All", "Draft", "Sent", "Partial", "Received", "Cancelled"]
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._range_key = "This Month"
+        self._status_filter = "All"
+
+    def refresh(self):
+        for w in self.winfo_children():
+            w.destroy()
+        self._header("Purchase Orders", "Create and track POs sent to vendors")
+
+        today = datetime.now()
+        from_d, to_d = self._RANGES[self._range_key](today)
+        is_writer = self.app.current_user.get("role") in ("admin", "staff")
+
+        # ── Toolbar ───────────────────────────────────────────────────────────
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=24, pady=(0, 8))
+
+        if is_writer:
+            ctk.CTkButton(bar, text="+ New PO", width=110, height=34,
+                          fg_color="#8e44ad", hover_color="#6c3483",
+                          command=lambda: PODialog(self, self.app)
+                          ).pack(side="left")
+
+        for label in self._RANGES:
+            active = label == self._range_key
+            ctk.CTkButton(
+                bar, text=label, height=28,
+                width=len(label) * 7 + 16,
+                fg_color="#0f3460" if active else "transparent",
+                hover_color="#16213e", border_width=1, border_color="#0f3460",
+                font=ctk.CTkFont(size=10),
+                command=lambda l=label: self._set_range(l),
+            ).pack(side="left", padx=2)
+
+        for s in self._STATUSES:
+            active = s == self._status_filter
+            ctk.CTkButton(
+                bar, text=s, height=28,
+                width=len(s) * 7 + 14,
+                fg_color="#8e44ad" if active else "transparent",
+                hover_color="#6c3483", border_width=1, border_color="#6c3483",
+                font=ctk.CTkFont(size=10),
+                command=lambda x=s: self._set_status(x),
+            ).pack(side="left", padx=2)
+
+        # ── KPI tiles ─────────────────────────────────────────────────────────
+        pos = [dict(r) for r in db.get_all_pos(from_d, to_d)]
+        open_pos   = [p for p in pos if p["status"] in ("Draft", "Sent", "Partial")]
+        rcvd_pos   = [p for p in pos if p["status"] == "Received"]
+
+        sc = ctk.CTkFrame(self, fg_color="transparent")
+        sc.pack(fill="x", padx=24, pady=(0, 8))
+        for i in range(4):
+            sc.columnconfigure(i, weight=1)
+        for i, (title, val, color) in enumerate([
+            ("Total POs",      str(len(pos)),                                                 "#8e44ad"),
+            ("Open / Pending", str(len(open_pos)),                                            "#e67e22"),
+            ("Received",       str(len(rcvd_pos)),                                            "#2ecc71"),
+            ("Total Value",    f"₹ {sum(p['grand_total'] for p in pos):,.0f}",               "#3498db"),
+        ]):
+            self._card(sc, title, val, color).grid(row=0, column=i, padx=6, sticky="ew")
+
+        # ── Table ─────────────────────────────────────────────────────────────
+        filtered = pos
+        if self._status_filter != "All":
+            filtered = [p for p in pos if p["status"] == self._status_filter]
+
+        tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
+        tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
+
+        COLS = [("Date", 90), ("PO #", 100), ("Vendor", 160), ("Items", 180),
+                ("Grand Total", 110), ("Exp. Delivery", 110), ("Status", 100), ("", 180)]
+        hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=0)
+        hdr.pack(fill="x")
+        for col, w in COLS:
+            ctk.CTkLabel(hdr, text=col, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#bdc3c7", width=w, anchor="w"
+                         ).pack(side="left", padx=8, pady=7)
+
+        body = ctk.CTkScrollableFrame(tbl, fg_color="transparent")
+        body.pack(fill="both", expand=True)
+
+        if not filtered:
+            ctk.CTkLabel(body, text="No purchase orders found.",
+                         text_color="#7f8c8d",
+                         font=ctk.CTkFont(size=13)).pack(pady=40)
+            return
+
+        STATUS_COLORS = {
+            "Draft": "#95a5a6", "Sent": "#3498db", "Partial": "#e67e22",
+            "Received": "#2ecc71", "Cancelled": "#e74c3c",
+        }
+
+        for i, p in enumerate(filtered):
+            row_bg = "#1a1a2e" if i % 2 == 0 else "#0f1626"
+            row = ctk.CTkFrame(body, fg_color=row_bg, corner_radius=0, height=40)
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+
+            first = p.get("first_item") or "—"
+            cnt   = int(p.get("item_count") or 0)
+            items_summary = (first[:25] + ("…" if len(first) > 25 else "")) + \
+                            (f" +{cnt-1}" if cnt > 1 else "")
+            sc_color = STATUS_COLORS.get(p["status"], "#ecf0f1")
+
+            for val, w in [
+                (p["po_date"],               90),
+                (p["po_number"] or "—",      100),
+                ((p["vendor_name"] or "—")[:22], 160),
+                (items_summary,              180),
+                (f"₹{p['grand_total']:,.0f}", 110),
+                (p.get("expected_date") or "—", 110),
+            ]:
+                ctk.CTkLabel(row, text=str(val), font=ctk.CTkFont(size=11),
+                             text_color="#ecf0f1", width=w, anchor="w"
+                             ).pack(side="left", padx=8)
+
+            ctk.CTkLabel(row, text=p["status"], font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=sc_color, width=100, anchor="w"
+                         ).pack(side="left", padx=4)
+
+            if is_writer and p["status"] in ("Draft", "Sent", "Partial"):
+                ctk.CTkButton(row, text="📦 Receive", width=90, height=28,
+                              fg_color="#1a3a5c", hover_color="#2355c2",
+                              font=ctk.CTkFont(size=10),
+                              command=lambda pp=p: self._receive(pp)
+                              ).pack(side="left", padx=2)
+
+            if is_writer and p["status"] == "Draft":
+                ctk.CTkButton(row, text="✓ Send", width=66, height=28,
+                              fg_color="#1a5c2a", hover_color="#27ae60",
+                              font=ctk.CTkFont(size=10),
+                              command=lambda pid=p["id"]: self._mark_sent(pid)
+                              ).pack(side="left", padx=2)
+
+            if is_writer and p["status"] not in ("Received",):
+                ctk.CTkButton(row, text="🗑", width=36, height=28,
+                              fg_color="#7f1f1f", hover_color="#c0392b",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda pid=p["id"], pn=p["po_number"]: self._delete(pid, pn)
+                              ).pack(side="left", padx=2)
+
+    def _set_range(self, key):
+        self._range_key = key
+        self.refresh()
+
+    def _set_status(self, s):
+        self._status_filter = s
+        self.refresh()
+
+    def _mark_sent(self, po_id):
+        db.update_po_status(po_id, "Sent")
+        self.refresh()
+
+    def _receive(self, p):
+        ReceiveGoodsDialog(self, self.app, p)
+
+    def _delete(self, po_id, po_number):
+        label = po_number or f"ID {po_id}"
+        if messagebox.askyesno("Delete PO", f"Delete purchase order '{label}'?"):
+            db.delete_po(po_id)
+            self.refresh()
+
+
+# ── PO Dialog ─────────────────────────────────────────────────────────────────
+
+class PODialog(ctk.CTkToplevel):
+    """Create a new Purchase Order."""
+
+    GST_RATES = ["0", "5", "12", "18", "28"]
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.title("New Purchase Order")
+        self.geometry("860x620")
+        self.resizable(True, True)
+        self.grab_set()
+        self.items = []
+        self._build()
+
+    def _build(self):
+        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(self, text="New Purchase Order",
+                     font=ctk.CTkFont(size=16, weight="bold"),
+                     ).grid(row=0, column=0, pady=(16, 4))
+
+        # ── Meta row ──────────────────────────────────────────────────────────
+        meta = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        meta.grid(row=1, column=0, padx=20, pady=(0, 8), sticky="ew")
+        meta.grid_columnconfigure((0, 1, 2, 3), weight=1)
+
+        vendors = db.get_all_vendors()
+        self._vendor_names = ["— No Vendor —"] + [v["name"] for v in vendors]
+        self._vendor_map   = {v["name"]: v["id"] for v in vendors}
+        self._vendor_var   = ctk.StringVar(value=self._vendor_names[0])
+
+        # Vendor
+        ctk.CTkLabel(meta, text="Vendor / Supplier", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=0, padx=10, pady=(8, 0), sticky="w")
+        vendor_row = ctk.CTkFrame(meta, fg_color="transparent")
+        vendor_row.grid(row=1, column=0, padx=10, pady=(2, 8), sticky="ew")
+        self._vendor_cb = ctk.CTkComboBox(vendor_row, values=self._vendor_names,
+                                          variable=self._vendor_var, width=200)
+        self._vendor_cb.pack(side="left")
+        ctk.CTkButton(vendor_row, text="+ Add", width=60, height=30,
+                      fg_color="#16213e", hover_color="#0f3460",
+                      command=self._add_vendor_inline).pack(side="left", padx=(6, 0))
+
+        # PO Number
+        ctk.CTkLabel(meta, text="PO Number", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=1, padx=10, pady=(8, 0), sticky="w")
+        self._po_number = ctk.StringVar(value=db.next_po_number())
+        ctk.CTkEntry(meta, textvariable=self._po_number, width=130, height=32
+                     ).grid(row=1, column=1, padx=10, pady=(2, 8), sticky="w")
+
+        # PO Date
+        ctk.CTkLabel(meta, text="PO Date", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=2, padx=10, pady=(8, 0), sticky="w")
+        self._po_date = ctk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ctk.CTkEntry(meta, textvariable=self._po_date, width=120, height=32,
+                     placeholder_text="YYYY-MM-DD"
+                     ).grid(row=1, column=2, padx=10, pady=(2, 8), sticky="w")
+
+        # Expected Delivery
+        ctk.CTkLabel(meta, text="Expected Delivery", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=3, padx=10, pady=(8, 0), sticky="w")
+        self._exp_date = ctk.StringVar()
+        ctk.CTkEntry(meta, textvariable=self._exp_date, width=120, height=32,
+                     placeholder_text="YYYY-MM-DD"
+                     ).grid(row=1, column=3, padx=10, pady=(2, 8), sticky="w")
+
+        # ── Items table ───────────────────────────────────────────────────────
+        items_outer = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        items_outer.grid(row=2, column=0, padx=20, pady=(0, 4), sticky="nsew")
+        items_outer.grid_rowconfigure(1, weight=1)
+        items_outer.grid_columnconfigure(0, weight=1)
+
+        # Header
+        hdr = ctk.CTkFrame(items_outer, fg_color="#0f3460", corner_radius=0)
+        hdr.grid(row=0, column=0, sticky="ew")
+        for lbl, w in [("Description", 220), ("Qty", 60), ("Unit Price", 100),
+                       ("GST %", 70), ("Total", 100), ("")]:
+            ctk.CTkLabel(hdr, text=lbl, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#bdc3c7", width=w, anchor="w"
+                         ).pack(side="left", padx=8, pady=6)
+
+        self._items_frame = ctk.CTkScrollableFrame(items_outer, fg_color="transparent")
+        self._items_frame.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+
+        # ── Footer: add row + totals ──────────────────────────────────────────
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.grid(row=3, column=0, padx=20, pady=(0, 4), sticky="ew")
+
+        ctk.CTkButton(footer, text="+ Add Item", width=100, height=30,
+                      fg_color="#16213e", hover_color="#0f3460",
+                      command=self._add_item_row).pack(side="left")
+
+        self._subtotal_lbl = ctk.CTkLabel(footer, text="Subtotal: ₹ 0.00",
+                                          font=ctk.CTkFont(size=12), text_color="#95a5a6")
+        self._subtotal_lbl.pack(side="right", padx=16)
+        self._gst_lbl = ctk.CTkLabel(footer, text="GST: ₹ 0.00",
+                                     font=ctk.CTkFont(size=12), text_color="#95a5a6")
+        self._gst_lbl.pack(side="right", padx=16)
+        self._grand_lbl = ctk.CTkLabel(footer, text="Grand Total: ₹ 0.00",
+                                       font=ctk.CTkFont(size=14, weight="bold"),
+                                       text_color="#2ecc71")
+        self._grand_lbl.pack(side="right", padx=16)
+
+        # Notes + Save
+        bot = ctk.CTkFrame(self, fg_color="transparent")
+        bot.grid(row=4, column=0, padx=20, pady=(0, 16), sticky="ew")
+        ctk.CTkLabel(bot, text="Notes:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(side="left")
+        self._notes_var = ctk.StringVar()
+        ctk.CTkEntry(bot, textvariable=self._notes_var, width=350, height=32,
+                     ).pack(side="left", padx=8)
+        ctk.CTkButton(bot, text="Save PO", width=120, height=36,
+                      fg_color="#8e44ad", hover_color="#6c3483",
+                      command=self._save).pack(side="right")
+
+        self._add_item_row()
+
+    def _add_item_row(self):
+        row = ctk.CTkFrame(self._items_frame, fg_color="transparent")
+        row.pack(fill="x", pady=1)
+
+        desc  = ctk.CTkEntry(row, width=220, height=28, placeholder_text="Item description")
+        qty   = ctk.CTkEntry(row, width=60,  height=28, placeholder_text="1")
+        price = ctk.CTkEntry(row, width=100, height=28, placeholder_text="0.00")
+        gst_v = ctk.StringVar(value="18")
+        gst   = ctk.CTkComboBox(row, values=self.GST_RATES, variable=gst_v, width=70, height=28)
+        amt_l = ctk.CTkLabel(row, text="₹ 0.00", width=100,
+                             font=ctk.CTkFont(size=11), text_color="#2ecc71", anchor="e")
+        rem   = ctk.CTkButton(row, text="✕", width=28, height=28,
+                              fg_color="transparent", hover_color="#7f1f1f",
+                              font=ctk.CTkFont(size=10))
+
+        for w in (desc, qty, price, gst, amt_l, rem):
+            w.pack(side="left", padx=3)
+
+        item = {"frame": row, "desc": desc, "qty": qty, "price": price,
+                "gst_v": gst_v, "amt_l": amt_l}
+        self.items.append(item)
+        rem.configure(command=lambda it=item: self._remove_row(it))
+
+        for w in (qty, price):
+            w.bind("<KeyRelease>", lambda e: self._recalc())
+        gst_v.trace_add("write", lambda *_: self._recalc())
+
+    def _remove_row(self, item):
+        item["frame"].destroy()
+        self.items.remove(item)
+        self._recalc()
+
+    def _recalc(self):
+        subtotal = gst_total = 0.0
+        for it in self.items:
+            try:
+                q = float(it["qty"].get() or "1")
+                p = float(it["price"].get() or "0")
+                r = float(it["gst_v"].get() or "0")
+            except ValueError:
+                continue
+            taxable = q * p
+            gst_amt = taxable * r / 100
+            it["amt_l"].configure(text=f"₹ {taxable + gst_amt:,.2f}")
+            subtotal  += taxable
+            gst_total += gst_amt
+        self._subtotal_lbl.configure(text=f"Subtotal: ₹ {subtotal:,.2f}")
+        self._gst_lbl.configure(text=f"GST: ₹ {gst_total:,.2f}")
+        self._grand_lbl.configure(text=f"Grand Total: ₹ {subtotal + gst_total:,.2f}")
+
+    def _add_vendor_inline(self):
+        name = ctk.CTkInputDialog(text="Vendor Name:", title="Add Vendor").get_input()
+        if not name or not name.strip():
+            return
+        gstin = ctk.CTkInputDialog(text="GSTIN (optional):", title="Add Vendor").get_input() or ""
+        db.add_vendor(name.strip(), gstin.strip())
+        vendors = db.get_all_vendors()
+        self._vendor_names = ["— No Vendor —"] + [v["name"] for v in vendors]
+        self._vendor_map   = {v["name"]: v["id"] for v in vendors}
+        self._vendor_cb.configure(values=self._vendor_names)
+        self._vendor_var.set(name.strip())
+
+    def _save(self):
+        po_date = self._po_date.get().strip()
+        if not po_date:
+            messagebox.showerror("Error", "PO date is required.", parent=self)
+            return
+        rows = []
+        for it in self.items:
+            desc = it["desc"].get().strip()
+            if not desc:
+                continue
+            try:
+                qty   = float(it["qty"].get() or "1")
+                price = float(it["price"].get() or "0")
+                gst_r = float(it["gst_v"].get() or "0")
+            except ValueError:
+                messagebox.showerror("Error", f"Invalid number for '{desc}'.", parent=self)
+                return
+            rows.append({"description": desc, "quantity": qty,
+                         "unit_price": price, "gst_rate": gst_r})
+        if not rows:
+            messagebox.showerror("Error", "Add at least one item.", parent=self)
+            return
+        vendor_name = self._vendor_var.get()
+        vendor_id   = self._vendor_map.get(vendor_name) if vendor_name != "— No Vendor —" else None
+        db.create_po(vendor_id, self._po_number.get().strip(), po_date,
+                     self._exp_date.get().strip(), rows, self._notes_var.get().strip())
+        messagebox.showinfo("Saved", "Purchase Order created!", parent=self)
+        self.app.refresh_current()
+        self.destroy()
+
+
+# ── Receive Goods Dialog ──────────────────────────────────────────────────────
+
+class ReceiveGoodsDialog(ctk.CTkToplevel):
+    """Record goods received against a PO and create a purchase bill."""
+
+    def __init__(self, parent, app, po_summary):
+        super().__init__(parent)
+        self.app = app
+        self.po_id = po_summary["id"]
+        self.title(f"Receive Goods — {po_summary['po_number'] or 'PO'}")
+        self.geometry("700x540")
+        self.grab_set()
+        self._build()
+
+    def _build(self):
+        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        po, items = db.get_po_with_items(self.po_id)
+        if not po:
+            ctk.CTkLabel(self, text="PO not found.").pack(pady=40)
+            return
+
+        ctk.CTkLabel(self,
+                     text=f"Receive Goods — {po.get('po_number', '')} | Vendor: {po['vendor_name']}",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     ).grid(row=0, column=0, pady=(14, 4), padx=20, sticky="w")
+
+        # Bill details row
+        meta = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        meta.grid(row=1, column=0, padx=20, pady=(0, 8), sticky="ew")
+        meta.grid_columnconfigure((0, 1, 2), weight=1)
+
+        ctk.CTkLabel(meta, text="Bill / Invoice #", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=0, padx=10, pady=(8, 0), sticky="w")
+        self._bill_num = ctk.StringVar()
+        ctk.CTkEntry(meta, textvariable=self._bill_num, width=150, height=32,
+                     placeholder_text="Vendor's bill number"
+                     ).grid(row=1, column=0, padx=10, pady=(2, 8), sticky="w")
+
+        ctk.CTkLabel(meta, text="Receipt Date", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=1, padx=10, pady=(8, 0), sticky="w")
+        self._rcv_date = ctk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ctk.CTkEntry(meta, textvariable=self._rcv_date, width=130, height=32,
+                     placeholder_text="YYYY-MM-DD"
+                     ).grid(row=1, column=1, padx=10, pady=(2, 8), sticky="w")
+
+        ctk.CTkLabel(meta, text="Supply Type", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=2, padx=10, pady=(8, 0), sticky="w")
+        self._supply_var = ctk.StringVar(value="intra")
+        ctk.CTkSegmentedButton(meta, values=["intra", "inter"],
+                               variable=self._supply_var, width=160
+                               ).grid(row=1, column=2, padx=10, pady=(2, 8), sticky="w")
+
+        # Items table
+        tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=10)
+        tbl.grid(row=2, column=0, padx=20, pady=(0, 8), sticky="nsew")
+        tbl.grid_rowconfigure(1, weight=1)
+        tbl.grid_columnconfigure(0, weight=1)
+
+        hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=0)
+        hdr.grid(row=0, column=0, sticky="ew")
+        for lbl, w in [("Description", 240), ("Ordered", 80), ("Already Received", 130),
+                       ("Receiving Now", 120)]:
+            ctk.CTkLabel(hdr, text=lbl, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#bdc3c7", width=w, anchor="w"
+                         ).pack(side="left", padx=8, pady=6)
+
+        body = ctk.CTkScrollableFrame(tbl, fg_color="transparent")
+        body.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+
+        self._recv_entries = []
+        for it in items:
+            pending = max(0, it["quantity"] - it["received_qty"])
+            row = ctk.CTkFrame(body, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text=it["description"][:35], width=240,
+                         font=ctk.CTkFont(size=11), anchor="w").pack(side="left", padx=8)
+            ctk.CTkLabel(row, text=str(it["quantity"]), width=80,
+                         font=ctk.CTkFont(size=11), anchor="w").pack(side="left", padx=8)
+            ctk.CTkLabel(row, text=str(it["received_qty"]), width=130,
+                         font=ctk.CTkFont(size=11), text_color="#95a5a6", anchor="w"
+                         ).pack(side="left", padx=8)
+            recv_v = ctk.StringVar(value=str(pending) if pending > 0 else "0")
+            ctk.CTkEntry(row, textvariable=recv_v, width=100, height=28,
+                         ).pack(side="left", padx=8)
+            self._recv_entries.append({"item_id": it["id"], "recv_v": recv_v})
+
+        # Save button
+        bot = ctk.CTkFrame(self, fg_color="transparent")
+        bot.grid(row=3, column=0, padx=20, pady=(0, 16), sticky="ew")
+        ctk.CTkButton(bot, text="✓ Record Receipt & Create Bill",
+                      height=38, fg_color="#2ecc71", hover_color="#27ae60",
+                      text_color="#000", font=ctk.CTkFont(size=13, weight="bold"),
+                      command=self._save).pack(side="right")
+
+    def _save(self):
+        bill_date = self._rcv_date.get().strip()
+        if not bill_date:
+            messagebox.showerror("Error", "Receipt date is required.", parent=self)
+            return
+        received_items = []
+        for e in self._recv_entries:
+            try:
+                qty = float(e["recv_v"].get() or "0")
+            except ValueError:
+                qty = 0
+            if qty > 0:
+                received_items.append({"item_id": e["item_id"], "received_qty": qty})
+        if not received_items:
+            messagebox.showerror("Error", "Enter quantity received for at least one item.",
+                                 parent=self)
+            return
+        try:
+            db.receive_po(self.po_id, received_items,
+                          self._bill_num.get().strip(), bill_date,
+                          self._supply_var.get())
+        except Exception as e:
+            messagebox.showerror("Error", str(e), parent=self)
+            return
+        messagebox.showinfo("Done", "Goods received and purchase bill created!", parent=self)
+        self.app.refresh_current()
+        self.destroy()
 
 
 # ── TDS Page ──────────────────────────────────────────────────────────────────

@@ -582,6 +582,36 @@ def _migrate_db():
                 )
             """)
 
+        # Purchase Orders
+        if "purchase_orders" not in tables:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS purchase_orders (
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vendor_id      INTEGER REFERENCES vendors(id),
+                    po_number      TEXT DEFAULT '',
+                    po_date        TEXT NOT NULL,
+                    expected_date  TEXT DEFAULT '',
+                    status         TEXT NOT NULL DEFAULT 'Draft',
+                    notes          TEXT DEFAULT '',
+                    subtotal       REAL DEFAULT 0.0,
+                    grand_total    REAL DEFAULT 0.0,
+                    created_at     TEXT DEFAULT (date('now'))
+                )
+            """)
+        if "purchase_order_items" not in tables:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS purchase_order_items (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    po_id        INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+                    description  TEXT NOT NULL,
+                    quantity     REAL DEFAULT 1.0,
+                    received_qty REAL DEFAULT 0.0,
+                    unit_price   REAL DEFAULT 0.0,
+                    gst_rate     REAL DEFAULT 18.0,
+                    total_amt    REAL DEFAULT 0.0
+                )
+            """)
+
         # Fixed Assets tables
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "fixed_assets" not in tables:
@@ -2760,6 +2790,166 @@ def record_purchase_payment(purchase_id, amount, payment_date, payment_mode, ref
     ]
     add_journal_entry(payment_date, narration, reference or (p["bill_number"] or str(purchase_id)), lines)
     update_purchase_status(purchase_id, "Paid")
+
+
+# ── Purchase Orders ──────────────────────────────────────────────────────────
+
+def next_po_number() -> str:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT po_number FROM purchase_orders ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    if row and row[0] and row[0].startswith("PO-"):
+        try:
+            return f"PO-{int(row[0][3:]) + 1:04d}"
+        except ValueError:
+            pass
+    return "PO-0001"
+
+
+def create_po(vendor_id, po_number, po_date, expected_date, items, notes=""):
+    subtotal = sum(it["quantity"] * it["unit_price"] for it in items)
+    gst_total = sum(
+        it["quantity"] * it["unit_price"] * it["gst_rate"] / 100 for it in items
+    )
+    grand_total = subtotal + gst_total
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO purchase_orders
+               (vendor_id, po_number, po_date, expected_date, status, notes, subtotal, grand_total)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (vendor_id, po_number, po_date, expected_date, "Draft", notes,
+             subtotal, grand_total),
+        )
+        po_id = cur.lastrowid
+        for it in items:
+            conn.execute(
+                """INSERT INTO purchase_order_items
+                   (po_id, description, quantity, unit_price, gst_rate, total_amt)
+                   VALUES (?,?,?,?,?,?)""",
+                (po_id, it["description"], it["quantity"], it["unit_price"],
+                 it["gst_rate"],
+                 it["quantity"] * it["unit_price"] * (1 + it["gst_rate"] / 100)),
+            )
+    return po_id
+
+
+def get_all_pos(from_date=None, to_date=None, status=None):
+    q = """
+        SELECT po.*, COALESCE(v.name,'—') AS vendor_name,
+               COUNT(poi.id) AS item_count,
+               MIN(poi.description) AS first_item
+        FROM purchase_orders po
+        LEFT JOIN vendors v ON v.id = po.vendor_id
+        LEFT JOIN purchase_order_items poi ON poi.po_id = po.id
+        WHERE 1=1
+    """
+    params = []
+    if from_date:
+        q += " AND po.po_date >= ?"; params.append(from_date)
+    if to_date:
+        q += " AND po.po_date <= ?"; params.append(to_date)
+    if status and status != "All":
+        q += " AND po.status = ?"; params.append(status)
+    q += " GROUP BY po.id ORDER BY po.id DESC"
+    with get_connection() as conn:
+        return conn.execute(q, params).fetchall()
+
+
+def get_po_with_items(po_id):
+    with get_connection() as conn:
+        po = conn.execute(
+            "SELECT po.*, COALESCE(v.name,'—') AS vendor_name "
+            "FROM purchase_orders po LEFT JOIN vendors v ON v.id=po.vendor_id "
+            "WHERE po.id=?", (po_id,)
+        ).fetchone()
+        items = conn.execute(
+            "SELECT * FROM purchase_order_items WHERE po_id=? ORDER BY id",
+            (po_id,)
+        ).fetchall()
+    return dict(po) if po else None, [dict(r) for r in items]
+
+
+def update_po_status(po_id, status):
+    with get_connection() as conn:
+        conn.execute("UPDATE purchase_orders SET status=? WHERE id=?", (status, po_id))
+
+
+def receive_po(po_id, received_items, bill_number, bill_date, supply_type="intra"):
+    """
+    Record received quantities, update PO status, and create a purchase bill.
+    received_items: list of {item_id, received_qty}
+    Returns the new purchase_id.
+    """
+    po, items = get_po_with_items(po_id)
+    if not po:
+        return None
+
+    item_map = {it["id"]: it for it in items}
+    bill_items = []
+    with get_connection() as conn:
+        for ri in received_items:
+            it = item_map.get(ri["item_id"])
+            if not it or ri["received_qty"] <= 0:
+                continue
+            new_recv = it["received_qty"] + ri["received_qty"]
+            conn.execute(
+                "UPDATE purchase_order_items SET received_qty=? WHERE id=?",
+                (new_recv, ri["item_id"])
+            )
+            bill_items.append({
+                "description": it["description"],
+                "quantity": ri["received_qty"],
+                "unit_price": it["unit_price"],
+                "gst_rate": it["gst_rate"],
+                "supply_type": supply_type,
+            })
+
+    # Determine new PO status
+    po2, items2 = get_po_with_items(po_id)
+    all_received = all(
+        it["received_qty"] >= it["quantity"] for it in items2
+    )
+    any_received = any(it["received_qty"] > 0 for it in items2)
+    new_status = "Received" if all_received else ("Partial" if any_received else "Sent")
+    update_po_status(po_id, new_status)
+
+    if bill_items:
+        full_items = []
+        for it in bill_items:
+            taxable = round(it["quantity"] * it["unit_price"], 2)
+            gst_amt = round(taxable * it["gst_rate"] / 100, 2)
+            cgst = sgst = igst = 0.0
+            if supply_type == "intra":
+                cgst = sgst = round(gst_amt / 2, 2)
+            else:
+                igst = gst_amt
+            full_items.append({
+                "description":  it["description"],
+                "quantity":     it["quantity"],
+                "unit_price":   it["unit_price"],
+                "gst_rate":     it["gst_rate"],
+                "taxable_value": taxable,
+                "gst_amt":      gst_amt,
+                "cgst_amt":     cgst,
+                "sgst_amt":     sgst,
+                "igst_amt":     igst,
+                "total_amt":    round(taxable + gst_amt, 2),
+                "product_id":   None,
+                "batch_number": "",
+                "expiry_date":  "",
+            })
+        purchase_id = save_purchase(
+            po["vendor_id"], bill_number, bill_date, "",
+            full_items, supply_type=supply_type,
+        )
+        return purchase_id
+    return None
+
+
+def delete_po(po_id):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM purchase_orders WHERE id=?", (po_id,))
 
 
 # ── Client Statement ─────────────────────────────────────────────────────────
