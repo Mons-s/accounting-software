@@ -7706,7 +7706,9 @@ class PurchaseOrdersPage(BasePage):
 
         today = datetime.now()
         from_d, to_d = self._RANGES[self._range_key](today)
-        is_writer = self.app.current_user.get("role") in ("admin", "staff")
+        role = self.app.current_user.get("role")
+        is_writer  = role in ("admin", "staff")   # can create/edit/delete POs
+        can_receive = role == "admin"              # only admin creates financial bills
 
         # ── Toolbar ───────────────────────────────────────────────────────────
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -7816,7 +7818,7 @@ class PurchaseOrdersPage(BasePage):
                          text_color=sc_color, width=100, anchor="w"
                          ).pack(side="left", padx=4)
 
-            if is_writer and p["status"] in ("Draft", "Sent", "Partial"):
+            if can_receive and p["status"] in ("Draft", "Sent", "Partial"):
                 ctk.CTkButton(row, text="📦 Receive", width=90, height=28,
                               fg_color="#1a3a5c", hover_color="#2355c2",
                               font=ctk.CTkFont(size=10),
@@ -8170,6 +8172,11 @@ class ReceiveGoodsDialog(ctk.CTkToplevel):
                       command=self._save).pack(side="right")
 
     def _save(self):
+        if self.app.current_user.get("role") != "admin":
+            messagebox.showerror("Not Allowed",
+                                 "Only admin can record goods receipt and create bills.",
+                                 parent=self)
+            return
         bill_date = self._rcv_date.get().strip()
         if not bill_date:
             messagebox.showerror("Error", "Receipt date is required.", parent=self)
