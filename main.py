@@ -2397,31 +2397,168 @@ class ProductDialog(BaseDialog):
     def __init__(self, parent, app, product=None):
         super().__init__(parent, app, "Edit Product" if product else "Add Product")
         self.product = product
-        self.geometry("460x650")
+        self._variant_rows = []  # list of dicts: {attr_json, sku_var, stock_var, price_var, frame}
+        self._attr_rows = []     # list of dicts: {name_var, vals_var, frame}
+        self.geometry("560x820")
         self._build()
 
     def _build(self):
+        import json as _json
         p = dict(self.product) if self.product else {}
-        self.geometry("460x740")
-        self.name      = self._field(self, "Name *",               p.get("name", ""))
-        self.sku       = self._field(self, "SKU *",                 p.get("sku", ""))
-        self.desc      = self._field(self, "Description",           p.get("description", ""))
-        self.price     = self._field(self, "Sale Price (₹) *",      p.get("unit_price", "0"))
-        self.cost      = self._field(self, "Cost Price (₹)",        p.get("cost_price", "0"))
-        self.stock     = self._field(self, "Stock Quantity *",      p.get("stock_quantity", "0"))
-        self.threshold = self._field(self, "Low Stock Threshold *", p.get("low_stock_threshold", "10"))
-        self.unit      = self._field(self, "Unit (pcs/kg/mtrs...)", p.get("unit", "pcs"))
-        self.hsn       = self._field(self, "HSN Code",              p.get("hsn_code", ""))
-        self.category  = self._field(self, "Category",              p.get("category", ""))
 
-        ctk.CTkLabel(self, text="GST Rate (%)", text_color="#95a5a6",
+        # ── scrollable container ──────────────────────────────────────────────
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=0, pady=0)
+
+        def fld(label, default="", w=490):
+            ctk.CTkLabel(scroll, text=label, text_color="#95a5a6",
+                         font=ctk.CTkFont(size=11)).pack(anchor="w", padx=24, pady=(8, 0))
+            var = ctk.StringVar(value=str(default))
+            ctk.CTkEntry(scroll, textvariable=var, width=w, height=32).pack(padx=24, pady=(2, 0), anchor="w")
+            return var
+
+        self.name      = fld("Name *",               p.get("name", ""))
+        self.sku       = fld("SKU *",                 p.get("sku", ""))
+        self.desc      = fld("Description",           p.get("description", ""))
+        self.price     = fld("Sale Price (₹) *",      p.get("unit_price", "0"))
+        self.cost      = fld("Cost Price (₹)",        p.get("cost_price", "0"))
+        self.stock     = fld("Stock Quantity *",      p.get("stock_quantity", "0"))
+        self.threshold = fld("Low Stock Threshold *", p.get("low_stock_threshold", "10"))
+        self.unit      = fld("Unit (pcs/kg/mtrs...)", p.get("unit", "pcs"))
+        self.hsn       = fld("HSN Code",              p.get("hsn_code", ""))
+        self.category  = fld("Category",              p.get("category", ""))
+
+        ctk.CTkLabel(scroll, text="GST Rate (%)", text_color="#95a5a6",
                      font=ctk.CTkFont(size=11)).pack(anchor="w", padx=24, pady=(8, 0))
         self.gst_rate_var = ctk.StringVar(value=str(int(p.get("gst_rate", 18))))
-        ctk.CTkComboBox(self, values=GST_RATES, variable=self.gst_rate_var,
+        ctk.CTkComboBox(scroll, values=GST_RATES, variable=self.gst_rate_var,
                         width=200).pack(padx=24, anchor="w", pady=(2, 0))
-        self._buttons(self._save)
+
+        # ── Variants section ──────────────────────────────────────────────────
+        ctk.CTkFrame(scroll, height=1, fg_color="#2d3748").pack(fill="x", padx=20, pady=(16, 0))
+        hdr = ctk.CTkFrame(scroll, fg_color="transparent")
+        hdr.pack(fill="x", padx=20, pady=(6, 0))
+        ctk.CTkLabel(hdr, text="Variants  (Size, Color, etc.)",
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color="#ecf0f1").pack(side="left")
+        ctk.CTkLabel(hdr, text="optional", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=10)).pack(side="left", padx=6)
+
+        # Attributes sub-section
+        ctk.CTkLabel(scroll, text="Step 1 — Define attributes (e.g. Size: S,M,L,XL)",
+                     text_color="#95a5a6", font=ctk.CTkFont(size=10)).pack(anchor="w", padx=24, pady=(8, 0))
+        self._attrs_frame = ctk.CTkFrame(scroll, fg_color="#16213e", corner_radius=8)
+        self._attrs_frame.pack(fill="x", padx=20, pady=(4, 0))
+        ctk.CTkButton(scroll, text="+ Add Attribute", width=140, height=28,
+                      fg_color="#0f3460", hover_color="#1a4a8a",
+                      command=self._add_attr_row).pack(anchor="w", padx=22, pady=(4, 0))
+
+        # Variants grid sub-section
+        ctk.CTkLabel(scroll, text="Step 2 — Generate & edit variants",
+                     text_color="#95a5a6", font=ctk.CTkFont(size=10)).pack(anchor="w", padx=24, pady=(10, 0))
+        gen_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        gen_row.pack(fill="x", padx=20, pady=(2, 0))
+        ctk.CTkButton(gen_row, text="⚡ Generate Variants", width=160, height=28,
+                      fg_color="#e94560", hover_color="#c73652",
+                      command=self._generate_variants).pack(side="left")
+        ctk.CTkButton(gen_row, text="Clear All", width=90, height=28,
+                      fg_color="#2d3748", hover_color="#3d4a5c",
+                      command=self._clear_variants).pack(side="left", padx=8)
+
+        self._variants_frame = ctk.CTkFrame(scroll, fg_color="#16213e", corner_radius=8)
+        self._variants_frame.pack(fill="x", padx=20, pady=(4, 0))
+        ctk.CTkLabel(self._variants_frame, text="No variants yet.",
+                     text_color="#555").pack(pady=10)
+
+        # Load existing attributes/variants when editing
+        if self.product:
+            pid = self.product["id"]
+            for attr in db.get_product_attributes(pid):
+                self._add_attr_row(dict(attr)["name"], dict(attr)["values_list"])
+            for var in db.get_product_variants(pid):
+                vd = dict(var)
+                try:
+                    aj = _json.loads(vd["attribute_json"])
+                    label = " / ".join(f"{k}: {v}" for k, v in aj.items())
+                except Exception:
+                    label = vd["attribute_json"]
+                self._add_variant_row(label, vd["attribute_json"],
+                                      vd.get("sku", ""), vd.get("stock_qty", 0),
+                                      vd.get("price_override"))
+
+        btn_frame = ctk.CTkFrame(scroll, fg_color="transparent")
+        btn_frame.pack(pady=16, padx=24, fill="x")
+        ctk.CTkButton(btn_frame, text="Save", fg_color="#2ecc71",
+                      hover_color="#27ae60", text_color="#000",
+                      command=self._save).pack(side="right")
+        ctk.CTkButton(btn_frame, text="Cancel", fg_color="#7f1f1f",
+                      hover_color="#c0392b",
+                      command=self.destroy).pack(side="right", padx=8)
+
+    def _add_attr_row(self, name="", vals=""):
+        row = ctk.CTkFrame(self._attrs_frame, fg_color="transparent")
+        row.pack(fill="x", padx=8, pady=3)
+        name_var = ctk.StringVar(value=name)
+        vals_var = ctk.StringVar(value=vals)
+        ctk.CTkEntry(row, textvariable=name_var, placeholder_text="Attribute name (e.g. Size)",
+                     width=160, height=28).pack(side="left", padx=(0, 4))
+        ctk.CTkEntry(row, textvariable=vals_var, placeholder_text="Values, comma-separated (S,M,L,XL)",
+                     width=260, height=28).pack(side="left", padx=(0, 4))
+        def _remove():
+            self._attr_rows = [r for r in self._attr_rows if r["frame"] is not row]
+            row.destroy()
+        ctk.CTkButton(row, text="✕", width=28, height=28, fg_color="#c0392b",
+                      command=_remove).pack(side="left")
+        self._attr_rows.append({"name_var": name_var, "vals_var": vals_var, "frame": row})
+
+    def _generate_variants(self):
+        import json as _json, itertools
+        attrs = []
+        for a in self._attr_rows:
+            n = a["name_var"].get().strip()
+            vals = [v.strip() for v in a["vals_var"].get().split(",") if v.strip()]
+            if n and vals:
+                attrs.append((n, vals))
+        if not attrs:
+            messagebox.showinfo("Variants", "Add at least one attribute with values first.")
+            return
+        self._clear_variants()
+        for combo in itertools.product(*[vals for _, vals in attrs]):
+            attr_dict = {attrs[i][0]: combo[i] for i in range(len(attrs))}
+            label = " / ".join(f"{k}: {v}" for k, v in attr_dict.items())
+            self._add_variant_row(label, _json.dumps(attr_dict))
+
+    def _clear_variants(self):
+        self._variant_rows.clear()
+        for w in self._variants_frame.winfo_children():
+            w.destroy()
+
+    def _add_variant_row(self, label, attr_json, sku="", stock=0, price=None):
+        row = ctk.CTkFrame(self._variants_frame, fg_color="#0d1117", corner_radius=6)
+        row.pack(fill="x", padx=6, pady=3)
+        ctk.CTkLabel(row, text=label, width=180, anchor="w",
+                     text_color="#ecf0f1", font=ctk.CTkFont(size=10)).pack(side="left", padx=(8, 4))
+        sku_var   = ctk.StringVar(value=sku)
+        stock_var = ctk.StringVar(value=str(int(stock)))
+        price_var = ctk.StringVar(value=str(price) if price is not None else "")
+        ctk.CTkEntry(row, textvariable=sku_var, placeholder_text="SKU",
+                     width=90, height=26).pack(side="left", padx=2)
+        ctk.CTkEntry(row, textvariable=stock_var, placeholder_text="Stock",
+                     width=60, height=26).pack(side="left", padx=2)
+        ctk.CTkEntry(row, textvariable=price_var, placeholder_text="Price (blank=base)",
+                     width=110, height=26).pack(side="left", padx=2)
+        def _remove():
+            self._variant_rows = [r for r in self._variant_rows if r["frame"] is not row]
+            row.destroy()
+        ctk.CTkButton(row, text="✕", width=26, height=26, fg_color="#c0392b",
+                      command=_remove).pack(side="left", padx=4)
+        self._variant_rows.append({
+            "attr_json": attr_json, "sku_var": sku_var,
+            "stock_var": stock_var, "price_var": price_var, "frame": row,
+        })
 
     def _save(self):
+        import json as _json
         try:
             name = self.name.get().strip()
             sku  = self.sku.get().strip()
@@ -2440,10 +2577,40 @@ class ProductDialog(BaseDialog):
                               price, stock, threshold, self.unit.get(),
                               self.hsn.get(), gst_rate, cost_price,
                               self.category.get())
+            pid = self.product["id"]
         else:
             db.add_product(name, sku, self.desc.get(), price, stock, threshold,
                            self.unit.get(), self.hsn.get(), gst_rate, cost_price,
                            self.category.get())
+            with db.get_connection() as _c:
+                pid = _c.execute("SELECT id FROM products WHERE sku=?", (sku,)).fetchone()[0]
+
+        # Save attributes
+        attrs = [{"name": a["name_var"].get().strip(),
+                  "values_list": a["vals_var"].get().strip(),
+                  "sort_order": i}
+                 for i, a in enumerate(self._attr_rows)
+                 if a["name_var"].get().strip()]
+        db.save_product_attributes(pid, attrs)
+
+        # Save variants
+        variants = []
+        for v in self._variant_rows:
+            try:
+                st = float(v["stock_var"].get() or 0)
+                pr_str = v["price_var"].get().strip()
+                pr = float(pr_str) if pr_str else None
+            except ValueError:
+                st, pr = 0, None
+            variants.append({
+                "attribute_json": v["attr_json"],
+                "sku": v["sku_var"].get().strip(),
+                "stock_qty": st,
+                "low_stock": 5,
+                "price_override": pr,
+            })
+        db.save_product_variants(pid, variants)
+
         db.check_and_create_alerts()
         self.app.refresh_current()
         self.destroy()
@@ -4918,6 +5085,61 @@ class EInvoiceDialog(ctk.CTkToplevel):
             self._status_lbl.configure(text=f"✗ Error: {e}", text_color="#e74c3c")
 
 
+# ── Variant Picker Dialog ──────────────────────────────────────────────────────
+
+class VariantPickerDialog(ctk.CTkToplevel):
+    """Small modal that lets the user pick one variant from a product's variant list."""
+    def __init__(self, parent, app, product, variants, base_price):
+        super().__init__(parent)
+        self.title(f"Select Variant — {product['name']}")
+        self.grab_set()
+        self.resizable(False, False)
+        self.result = None
+        self._build(product, variants, base_price)
+        self.update_idletasks()
+        self.geometry(f"420x{min(60 + len(variants) * 48 + 60, 500)}")
+
+    def _build(self, product, variants, base_price):
+        import json as _json
+        ctk.CTkLabel(self, text="Choose a variant:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(padx=16, pady=(12, 4), anchor="w")
+
+        scroll = ctk.CTkScrollableFrame(self, fg_color="#16213e", corner_radius=8, height=360)
+        scroll.pack(fill="both", expand=True, padx=12, pady=4)
+
+        for v in variants:
+            vd = dict(v)
+            try:
+                aj  = _json.loads(vd["attribute_json"])
+                lbl = " / ".join(f"{k}: {val}" for k, val in aj.items())
+            except Exception:
+                lbl = vd["attribute_json"]
+
+            price = vd["price_override"] if vd.get("price_override") else base_price
+            stock = vd.get("stock_qty", 0)
+            stock_clr = "#2ecc71" if stock > 5 else ("#f39c12" if stock > 0 else "#e74c3c")
+            row = ctk.CTkFrame(scroll, fg_color="#0d1117", corner_radius=6)
+            row.pack(fill="x", padx=4, pady=3)
+
+            ctk.CTkLabel(row, text=lbl, anchor="w", width=200,
+                         font=ctk.CTkFont(size=11), text_color="#ecf0f1").pack(side="left", padx=8)
+            ctk.CTkLabel(row, text=f"₹{price:,.0f}", width=70,
+                         text_color="#2ecc71", font=ctk.CTkFont(size=10)).pack(side="left")
+            ctk.CTkLabel(row, text=f"Stock: {int(stock)}", width=80,
+                         text_color=stock_clr, font=ctk.CTkFont(size=10)).pack(side="left")
+
+            def _pick(v=vd, l=lbl, pr=price):
+                self.result = {"id": v["id"], "label": l, "price": pr}
+                self.destroy()
+
+            ctk.CTkButton(row, text="Select", width=70, height=28,
+                          fg_color="#0f3460", hover_color="#1a4a8a",
+                          command=_pick).pack(side="right", padx=6, pady=4)
+
+        ctk.CTkButton(self, text="Cancel", fg_color="#7f1f1f", hover_color="#c0392b",
+                      command=self.destroy).pack(pady=8)
+
+
 # ── Invoice Dialog ─────────────────────────────────────────────────────────────
 
 class InvoiceDialog(ctk.CTkToplevel):
@@ -5138,6 +5360,7 @@ class InvoiceDialog(ctk.CTkToplevel):
         self._draw_totals()
 
     def _add_item(self):
+        import json as _json
         p_key = self.add_product_var.get()
         p     = self.product_map.get(p_key)
         try:
@@ -5150,14 +5373,33 @@ class InvoiceDialog(ctk.CTkToplevel):
         if qty <= 0:
             messagebox.showerror("Error", "Quantity must be greater than 0.")
             return
+
+        variant_id = None
+        variant_label = ""
+        if p and db.product_has_variants(p["id"]):
+            variants = db.get_product_variants(p["id"])
+            if variants:
+                pick = VariantPickerDialog(self, self.app, p, variants, rate)
+                self.wait_window(pick)
+                if not pick.result:
+                    return  # user cancelled
+                variant_id    = pick.result["id"]
+                variant_label = pick.result["label"]
+                rate          = pick.result["price"]
+
+        desc = p["name"] if p else p_key
+        if variant_label:
+            desc = f"{desc} [{variant_label}]"
+
         self.items.append({
-            "description": p["name"] if p else p_key,
+            "description": desc,
             "hsn_code":    p["hsn_code"] if p else "",
             "quantity":    qty,
             "unit":        p["unit"] if p else "pcs",
             "unit_price":  rate,
             "gst_rate":    gst_rate,
             "product_id":  p["id"] if p else None,
+            "variant_id":  variant_id,
         })
         self._refresh_items_display()
         self._draw_totals()

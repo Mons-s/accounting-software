@@ -798,6 +798,36 @@ def _migrate_db():
                 )
             """)
 
+        # ── Product Variants (Phase 7) ────────────────────────────────────────
+        if "product_attributes" not in tables:
+            conn.execute("""
+                CREATE TABLE product_attributes (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    name        TEXT NOT NULL,
+                    values_list TEXT NOT NULL DEFAULT '',
+                    sort_order  INTEGER DEFAULT 0
+                )
+            """)
+        if "product_variants" not in tables:
+            conn.execute("""
+                CREATE TABLE product_variants (
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id     INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    attribute_json TEXT NOT NULL DEFAULT '{}',
+                    sku            TEXT DEFAULT '',
+                    stock_qty      REAL NOT NULL DEFAULT 0,
+                    low_stock      REAL NOT NULL DEFAULT 5,
+                    price_override REAL DEFAULT NULL,
+                    is_active      INTEGER NOT NULL DEFAULT 1,
+                    created_at     TEXT DEFAULT (datetime('now'))
+                )
+            """)
+
+        ii_cols2 = {col[1] for col in conn.execute("PRAGMA table_info(invoice_items)").fetchall()}
+        if "variant_id" not in ii_cols2:
+            conn.execute("ALTER TABLE invoice_items ADD COLUMN variant_id INTEGER DEFAULT NULL")
+
         conn.commit()
 
     _seed_ledger_accounts()
@@ -1278,6 +1308,71 @@ def delete_product(product_id):
     with get_connection() as conn:
         conn.execute("DELETE FROM products WHERE id=?", (product_id,))
         conn.commit()
+
+
+# ── Product Variants ──────────────────────────────────────────────────────────
+
+def get_product_attributes(product_id):
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM product_attributes WHERE product_id=? ORDER BY sort_order, id",
+            (product_id,)
+        ).fetchall()
+
+
+def save_product_attributes(product_id, attrs):
+    """attrs: list of dicts {name, values_list, sort_order}"""
+    import json as _json
+    with get_connection() as conn:
+        conn.execute("DELETE FROM product_attributes WHERE product_id=?", (product_id,))
+        for i, a in enumerate(attrs):
+            conn.execute(
+                "INSERT INTO product_attributes (product_id,name,values_list,sort_order) VALUES (?,?,?,?)",
+                (product_id, a["name"], a["values_list"], i)
+            )
+        conn.commit()
+
+
+def get_product_variants(product_id):
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM product_variants WHERE product_id=? AND is_active=1 ORDER BY id",
+            (product_id,)
+        ).fetchall()
+
+
+def save_product_variants(product_id, variants):
+    """variants: list of dicts {attribute_json, sku, stock_qty, low_stock, price_override}"""
+    with get_connection() as conn:
+        conn.execute("DELETE FROM product_variants WHERE product_id=?", (product_id,))
+        for v in variants:
+            conn.execute(
+                """INSERT INTO product_variants
+                   (product_id,attribute_json,sku,stock_qty,low_stock,price_override)
+                   VALUES (?,?,?,?,?,?)""",
+                (product_id, v["attribute_json"], v.get("sku", ""),
+                 float(v.get("stock_qty", 0)), float(v.get("low_stock", 5)),
+                 v.get("price_override"))
+            )
+        conn.commit()
+
+
+def adjust_variant_stock(variant_id, delta):
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE product_variants SET stock_qty = MAX(0, stock_qty + ?) WHERE id=?",
+            (delta, variant_id)
+        )
+        conn.commit()
+
+
+def product_has_variants(product_id) -> bool:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM product_variants WHERE product_id=? AND is_active=1",
+            (product_id,)
+        ).fetchone()
+        return bool(row and row[0] > 0)
 
 
 def adjust_stock(product_id, delta):
@@ -1810,20 +1905,26 @@ def create_invoice(invoice_number, client_id, invoice_date, due_date,
                 """INSERT INTO invoice_items
                    (invoice_id,description,hsn_code,quantity,unit,unit_price,gst_rate,
                     taxable_value,cgst_rate,cgst_amt,sgst_rate,sgst_amt,
-                    igst_rate,igst_amt,total_amt,product_id)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    igst_rate,igst_amt,total_amt,product_id,variant_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (inv_id, it["description"], it.get("hsn_code", ""),
                  it["quantity"], it.get("unit", "pcs"), it["unit_price"],
                  it["gst_rate"], it["taxable_value"],
                  it["cgst_rate"], it["cgst_amt"],
                  it["sgst_rate"], it["sgst_amt"],
                  it["igst_rate"], it["igst_amt"], it["total_amt"],
-                 it.get("product_id")),
+                 it.get("product_id"), it.get("variant_id")),
             )
-        # Deduct stock for items linked to a product
+        # Deduct stock for items linked to a product/variant
         for it in computed:
             pid = it.get("product_id")
-            if pid:
+            vid = it.get("variant_id")
+            if vid:
+                conn.execute(
+                    "UPDATE product_variants SET stock_qty = MAX(0, stock_qty - ?) WHERE id=?",
+                    (it["quantity"], vid),
+                )
+            elif pid:
                 conn.execute(
                     "UPDATE products SET stock_quantity = MAX(0, stock_quantity - ?) WHERE id=?",
                     (it["quantity"], pid),
