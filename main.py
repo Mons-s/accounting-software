@@ -124,7 +124,8 @@ class App(ctk.CTk):
         self.current_page = None
 
     _STAFF_PAGES = frozenset({"dashboard", "orders", "stock", "clients",
-                              "invoices", "payments", "purchase_orders", "alerts"})
+                              "invoices", "payments", "purchase_orders",
+                              "daily_closing", "alerts"})
     _ACCOUNTANT_PAGES = frozenset({
         "dashboard", "stock", "stock_valuation",
         "invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "vendor_aging", "cdn", "tds",
@@ -133,7 +134,7 @@ class App(ctk.CTk):
         "reports", "sales_summary", "item_movement", "balance_sheet",
         "trial_balance", "cash_flow", "client_ledger", "aging",
         "gst_reports", "bank_recon", "day_book",
-        "reminders", "alerts",
+        "reminders", "alerts", "daily_closing",
     })
 
     def _show_page(self, name):
@@ -184,8 +185,10 @@ class App(ctk.CTk):
                 "reminders": PaymentRemindersPage,
                 "gst_reports": GSTReportsPage,
                 "bank_recon": BankReconciliationPage,
-                "day_book":  DayBookPage,
-                "shifts":    ShiftsPage,
+                "day_book":      DayBookPage,
+                "shifts":        ShiftsPage,
+                "daily_closing": DailyClosingPage,
+                "branches":      BranchesPage,
                 "settings": SettingsPage,
             }
             try:
@@ -794,7 +797,9 @@ class Sidebar(ctk.CTkFrame):
         ("gst_reports",    "◧  GST Reports"),
         ("bank_recon",     "▦  Bank Recon"),
         ("day_book",       "≡  Day Book"),
+        ("daily_closing",  "◈  Daily Closing"),
         ("shifts",         "⇌  Shift Management"),
+        ("branches",       "⊟  Branches"),
         ("settings",       "⚙  Settings"),
     ]
 
@@ -805,8 +810,8 @@ class Sidebar(ctk.CTkFrame):
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
                      "cash_flow", "client_ledger", "aging", "gst_reports",
-                     "bank_recon", "day_book"]),
-        ("OTHER",   ["reminders", "alerts", "shifts", "settings"]),
+                     "bank_recon", "day_book", "daily_closing"]),
+        ("OTHER",   ["reminders", "alerts", "shifts", "branches", "settings"]),
     ]
 
     def __init__(self, parent, on_navigate):
@@ -16266,6 +16271,277 @@ class ChequeDialog(ctk.CTkToplevel):
         self.destroy()
 
 
+# ── Daily Closing Report ─────────────────────────────────────────────────────
+
+class DailyClosingPage(BasePage):
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._build()
+
+    def _build(self):
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.pack(fill="x", padx=24, pady=(18, 0))
+        ctk.CTkLabel(hdr, text="Daily Closing Report",
+                     font=ctk.CTkFont(size=20, weight="bold"),
+                     text_color=COLORS["text"]).pack(side="left")
+
+        ctrl = ctk.CTkFrame(self, fg_color="transparent")
+        ctrl.pack(fill="x", padx=24, pady=(10, 0))
+        ctk.CTkLabel(ctrl, text="Date:", text_color=COLORS["text_muted"],
+                     font=ctk.CTkFont(size=13)).pack(side="left")
+        self._date_var = ctk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        ctk.CTkEntry(ctrl, textvariable=self._date_var, width=120,
+                     height=32).pack(side="left", padx=(6, 10))
+        ctk.CTkButton(ctrl, text="Refresh", width=90, height=32,
+                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      command=self.refresh).pack(side="left")
+
+        # KPI tiles row
+        self._kpi_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self._kpi_frame.pack(fill="x", padx=24, pady=(16, 0))
+
+        # Payment breakdown table
+        self._tbl_frame = ctk.CTkFrame(self, fg_color=COLORS["card"],
+                                        corner_radius=10)
+        self._tbl_frame.pack(fill="x", padx=24, pady=(14, 0))
+
+        # Top items table
+        self._items_frame = ctk.CTkFrame(self, fg_color=COLORS["card"],
+                                          corner_radius=10)
+        self._items_frame.pack(fill="x", padx=24, pady=(14, 0))
+
+        self.refresh()
+
+    def refresh(self):
+        date = self._date_var.get().strip()
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            return
+        data = db.get_daily_closing(date)
+        self._render_kpis(data)
+        self._render_breakdown(data)
+        self._render_top_items(data)
+
+    def _render_kpis(self, d):
+        for w in self._kpi_frame.winfo_children():
+            w.destroy()
+        tiles = [
+            ("Invoices",    str(d["invoice_count"]),  COLORS["primary"]),
+            ("Total Sales", f"₹{d['total_sales']:,.0f}", "#0d9488"),
+            ("Cash",        f"₹{d['cash']:,.0f}",       "#16a34a"),
+            ("Bank / UPI",  f"₹{d['bank'] + d['upi']:,.0f}", "#7c3aed"),
+            ("Credit",      f"₹{d['credit']:,.0f}",    "#dc2626"),
+            ("Expenses",    f"₹{d['expenses']:,.0f}",  "#b45309"),
+            ("Net Cash",    f"₹{d['net_cash']:,.0f}",  "#0ea5e9"),
+        ]
+        for label, value, color in tiles:
+            card = ctk.CTkFrame(self._kpi_frame, fg_color=COLORS["card"],
+                                corner_radius=10)
+            card.pack(side="left", padx=(0, 10), pady=4, fill="y")
+            ctk.CTkLabel(card, text=value, font=ctk.CTkFont(size=18, weight="bold"),
+                         text_color=color).pack(padx=18, pady=(10, 0))
+            ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=11),
+                         text_color=COLORS["text_muted"]).pack(padx=18, pady=(0, 10))
+
+    def _render_breakdown(self, d):
+        for w in self._tbl_frame.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(self._tbl_frame, text="Payment Mode Breakdown",
+                     font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=COLORS["text"]).pack(anchor="w", padx=16, pady=(10, 4))
+        rows = [
+            ("Cash",     d["cash"],             "#16a34a"),
+            ("Bank",     d["bank"],             "#7c3aed"),
+            ("UPI",      d["upi"],              "#0d9488"),
+            ("Credit",   d["credit"],           "#dc2626"),
+            ("Expenses", -d["expenses"],        "#b45309"),
+            ("Net Cash", d["net_cash"],         "#0ea5e9"),
+        ]
+        for label, amount, color in rows:
+            row_f = ctk.CTkFrame(self._tbl_frame, fg_color="transparent")
+            row_f.pack(fill="x", padx=16, pady=1)
+            ctk.CTkLabel(row_f, text=label, font=ctk.CTkFont(size=12),
+                         text_color=COLORS["text_muted"], width=120,
+                         anchor="w").pack(side="left")
+            ctk.CTkLabel(row_f, text=f"₹{amount:,.2f}",
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=color).pack(side="left")
+        ctk.CTkFrame(self._tbl_frame, fg_color="transparent",
+                     height=8).pack()
+
+    def _render_top_items(self, d):
+        for w in self._items_frame.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(self._items_frame, text="Top Selling Items",
+                     font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=COLORS["text"]).pack(anchor="w", padx=16, pady=(10, 4))
+        if not d["top_items"]:
+            ctk.CTkLabel(self._items_frame, text="No sales on this date.",
+                         font=ctk.CTkFont(size=12),
+                         text_color=COLORS["text_muted"]).pack(padx=16, pady=(0, 10))
+            return
+        # Header
+        hdr_f = ctk.CTkFrame(self._items_frame, fg_color=COLORS["sidebar"],
+                              corner_radius=0)
+        hdr_f.pack(fill="x", padx=16, pady=(0, 2))
+        for text, w in [("Item", 300), ("Qty", 80), ("Amount", 120)]:
+            ctk.CTkLabel(hdr_f, text=text, font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=COLORS["text_muted"], width=w,
+                         anchor="w").pack(side="left", padx=8, pady=4)
+        for item in d["top_items"]:
+            row_f = ctk.CTkFrame(self._items_frame, fg_color="transparent")
+            row_f.pack(fill="x", padx=16, pady=1)
+            ctk.CTkLabel(row_f, text=str(item["description"]),
+                         font=ctk.CTkFont(size=12), text_color=COLORS["text"],
+                         width=300, anchor="w").pack(side="left", padx=8)
+            ctk.CTkLabel(row_f, text=str(item["qty"]),
+                         font=ctk.CTkFont(size=12), text_color=COLORS["text_muted"],
+                         width=80).pack(side="left")
+            ctk.CTkLabel(row_f, text=f"₹{float(item['total'] or 0):,.0f}",
+                         font=ctk.CTkFont(size=12), text_color=COLORS["text"],
+                         width=120).pack(side="left")
+        ctk.CTkFrame(self._items_frame, fg_color="transparent", height=8).pack()
+
+
+# ── Branch dialog ─────────────────────────────────────────────────────────────
+
+class BranchDialog(ctk.CTkToplevel):
+    def __init__(self, parent, branch=None, on_save=None):
+        super().__init__(parent)
+        self.on_save = on_save
+        self.branch  = branch
+        title = "Edit Branch" if branch else "Add Branch"
+        self.title(title)
+        self.geometry("420x340")
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+        self.lift(); self.update(); self.grab_set(); self.focus_force()
+        self._build()
+
+    def _build(self):
+        ctk.CTkLabel(self, text=self.title(),
+                     font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color=COLORS["text"]).pack(padx=24, pady=(18, 10), anchor="w")
+
+        fields = [("Branch Name *", "name", ""),
+                  ("Code / Prefix",  "code", ""),
+                  ("Address",        "address", ""),
+                  ("Phone",          "phone", ""),
+                  ("Manager",        "manager", "")]
+        self._vars = {}
+        for label, key, _ in fields:
+            ctk.CTkLabel(self, text=label, font=ctk.CTkFont(size=12),
+                         text_color=COLORS["text_muted"]).pack(anchor="w", padx=24)
+            var = ctk.StringVar(value=str(self.branch.get(key, "") if self.branch else ""))
+            self._vars[key] = var
+            ctk.CTkEntry(self, textvariable=var, height=32,
+                         width=372).pack(padx=24, pady=(2, 6))
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(fill="x", padx=24, pady=(8, 16))
+        ctk.CTkButton(btn_row, text="Cancel", width=100, height=32,
+                      fg_color=COLORS["card"], hover_color=COLORS["hover"],
+                      text_color=COLORS["text"],
+                      command=self.destroy).pack(side="left")
+        ctk.CTkButton(btn_row, text="Save", height=32,
+                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      command=self._save).pack(side="left", fill="x",
+                                               expand=True, padx=(8, 0))
+
+    def _save(self):
+        name = self._vars["name"].get().strip()
+        if not name:
+            messagebox.showerror("Required", "Branch name is required.", parent=self)
+            return
+        data = {k: v.get().strip() for k, v in self._vars.items()}
+        if self.branch:
+            db.update_branch(self.branch["id"], **data)
+        else:
+            db.add_branch(**data)
+        if self.on_save:
+            self.on_save()
+        self.destroy()
+
+
+# ── Branches page ─────────────────────────────────────────────────────────────
+
+class BranchesPage(BasePage):
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._build()
+
+    def _build(self):
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.pack(fill="x", padx=24, pady=(18, 0))
+        ctk.CTkLabel(hdr, text="Branch Management",
+                     font=ctk.CTkFont(size=20, weight="bold"),
+                     text_color=COLORS["text"]).pack(side="left")
+        ctk.CTkButton(hdr, text="+ Add Branch", width=120, height=32,
+                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      command=self._add_branch).pack(side="right")
+
+        cols = ["Name", "Code", "Address", "Phone", "Manager", ""]
+        widths = [200, 80, 220, 120, 150, 120]
+
+        hdr_row = ctk.CTkFrame(self, fg_color=COLORS["sidebar"], corner_radius=0)
+        hdr_row.pack(fill="x", padx=24, pady=(16, 0))
+        for col, w in zip(cols, widths):
+            ctk.CTkLabel(hdr_row, text=col,
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=COLORS["text_muted"],
+                         width=w, anchor="w").pack(side="left", padx=8, pady=6)
+
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=24, pady=(0, 16))
+        self._scroll = scroll
+        self._widths = widths
+        self.refresh()
+
+    def refresh(self):
+        for w in self._scroll.winfo_children():
+            w.destroy()
+        branches = db.get_all_branches()
+        if not branches:
+            ctk.CTkLabel(self._scroll, text="No branches added yet.",
+                         font=ctk.CTkFont(size=13),
+                         text_color=COLORS["text_muted"]).pack(pady=24)
+            return
+        for b in branches:
+            self._add_row(b)
+
+    def _add_row(self, b):
+        row = ctk.CTkFrame(self._scroll, fg_color=COLORS["card"],
+                           corner_radius=6)
+        row.pack(fill="x", pady=3)
+        vals = [b.get("name", ""), b.get("code", ""),
+                b.get("address", ""), b.get("phone", ""), b.get("manager", "")]
+        for val, w in zip(vals, self._widths[:5]):
+            ctk.CTkLabel(row, text=str(val), font=ctk.CTkFont(size=12),
+                         text_color=COLORS["text"], width=w,
+                         anchor="w").pack(side="left", padx=8, pady=8)
+        btn_f = ctk.CTkFrame(row, fg_color="transparent")
+        btn_f.pack(side="left", padx=4)
+        ctk.CTkButton(btn_f, text="Edit", width=52, height=26,
+                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      command=lambda br=b: self._edit_branch(br)).pack(side="left", padx=2)
+        ctk.CTkButton(btn_f, text="Del", width=42, height=26,
+                      fg_color=COLORS["danger"], hover_color="#b91c1c",
+                      command=lambda br=b: self._del_branch(br)).pack(side="left", padx=2)
+
+    def _add_branch(self):
+        BranchDialog(self, on_save=self.refresh)
+
+    def _edit_branch(self, b):
+        BranchDialog(self, branch=b, on_save=self.refresh)
+
+    def _del_branch(self, b):
+        if messagebox.askyesno("Delete Branch",
+                               f"Delete branch '{b['name']}'?", parent=self):
+            db.delete_branch(b["id"])
+            self.refresh()
+
+
 # ── Shift Management page ────────────────────────────────────────────────────
 
 class ShiftsPage(ctk.CTkFrame):
@@ -17329,6 +17605,19 @@ class CashierApp(ctk.CTk):
                 status="Paid",
                 shift_id=self._shift_id,
             )
+            # Award loyalty points (1 pt per ₹100)
+            pts_msg = ""
+            if self._selected_client and self._selected_client.get("id"):
+                grand = sum(
+                    e["qty"] * e["product"]["unit_price"] *
+                    (1 + e["product"].get("gst_rate", 18) / 100)
+                    for e in self._cart
+                )
+                new_pts = db.award_loyalty_points(
+                    self._selected_client["id"], grand)
+                earned = max(0, int(grand / 100))
+                if earned:
+                    pts_msg = f"\n⭐ +{earned} pts earned  (Total: {new_pts} pts)"
             # Reload stock counts, clear cart (which also clears customer selection)
             self._load_products()
             self._clear_cart()
@@ -17336,7 +17625,7 @@ class CashierApp(ctk.CTk):
             self._maybe_print_receipt(inv_number, today, items)
             messagebox.showinfo(
                 "Bill Saved",
-                f"Bill {inv_number} saved.\nCustomer: {billed_to}\nPaid via: {self._payment_mode}",
+                f"Bill {inv_number} saved.\nCustomer: {billed_to}\nPaid via: {self._payment_mode}{pts_msg}",
                 parent=self)
         except Exception as e:
             import traceback

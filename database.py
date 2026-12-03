@@ -858,6 +858,21 @@ def _migrate_db():
         if "variant_id" not in ii_cols2:
             conn.execute("ALTER TABLE invoice_items ADD COLUMN variant_id INTEGER DEFAULT NULL")
 
+        # Branches table (multi-shop support)
+        if "branches" not in tables:
+            conn.execute("""
+                CREATE TABLE branches (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name       TEXT    NOT NULL,
+                    code       TEXT    DEFAULT '',
+                    address    TEXT    DEFAULT '',
+                    phone      TEXT    DEFAULT '',
+                    manager    TEXT    DEFAULT '',
+                    is_active  INTEGER DEFAULT 1,
+                    created_at TEXT    DEFAULT (datetime('now'))
+                )
+            """)
+
         conn.commit()
 
     _seed_ledger_accounts()
@@ -5267,3 +5282,125 @@ def get_all_shifts(from_date: str = None, to_date: str = None,
     with get_connection() as conn:
         rows = conn.execute(q, params).fetchall()
     return [dict(r) for r in rows]
+
+
+# ── Customer Loyalty ──────────────────────────────────────────────────────────
+
+def award_loyalty_points(client_id: int, amount: float, rate: float = 1.0) -> int:
+    """Award loyalty points (rate = points per ₹100 spent). Returns new total."""
+    pts = max(0, int(amount / 100.0 * rate))
+    if pts == 0 or not client_id:
+        return 0
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE clients SET loyalty_points = loyalty_points + ? WHERE id = ?",
+            (pts, client_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT loyalty_points FROM clients WHERE id=?",
+                           (client_id,)).fetchone()
+    return int(row["loyalty_points"]) if row else 0
+
+
+# ── Daily Closing Report ──────────────────────────────────────────────────────
+
+def get_daily_closing(date: str) -> dict:
+    """Aggregate invoices, payment breakdown, and expenses for a date (YYYY-MM-DD)."""
+    with get_connection() as conn:
+        invoices = conn.execute(
+            "SELECT notes, grand_total, status FROM invoices "
+            "WHERE date(invoice_date) = ? AND status NOT IN ('Draft', 'Cancelled')",
+            (date,),
+        ).fetchall()
+
+        cash_total = bank_total = upi_total = credit_total = 0.0
+        for inv in invoices:
+            notes = (inv["notes"] or "").lower()
+            total = float(inv["grand_total"] or 0)
+            if "payment: cash" in notes:
+                cash_total += total
+            elif "payment: upi" in notes or "payment: qr" in notes:
+                upi_total += total
+            elif "payment: card" in notes:
+                bank_total += total
+            elif inv["status"] == "Paid":
+                bank_total += total
+            else:
+                credit_total += total
+
+        exp_row = conn.execute("""
+            SELECT COALESCE(SUM(jl.debit), 0) AS tot
+            FROM journal_entries je
+            JOIN journal_entry_lines jl ON je.id = jl.journal_id
+            JOIN ledger_accounts la     ON jl.account_id = la.id
+            WHERE la.account_type = 'Expense'
+              AND je.entry_date = ? AND jl.debit > 0
+        """, (date,)).fetchone()
+
+        top_items = conn.execute("""
+            SELECT ii.description,
+                   SUM(ii.quantity)  AS qty,
+                   SUM(ii.total_amt) AS total
+            FROM invoice_items ii
+            JOIN invoices i ON ii.invoice_id = i.id
+            WHERE date(i.invoice_date) = ?
+              AND i.status NOT IN ('Draft', 'Cancelled')
+            GROUP BY ii.description
+            ORDER BY total DESC LIMIT 5
+        """, (date,)).fetchall()
+
+    total_sales    = cash_total + bank_total + upi_total + credit_total
+    total_expenses = float((exp_row["tot"] if exp_row else 0) or 0)
+
+    return {
+        "date":          date,
+        "invoice_count": len(invoices),
+        "cash":          round(cash_total,    2),
+        "bank":          round(bank_total,    2),
+        "upi":           round(upi_total,     2),
+        "credit":        round(credit_total,  2),
+        "total_sales":   round(total_sales,   2),
+        "expenses":      round(total_expenses, 2),
+        "net_cash":      round(cash_total + bank_total + upi_total - total_expenses, 2),
+        "top_items":     [dict(r) for r in top_items],
+    }
+
+
+# ── Branches ──────────────────────────────────────────────────────────────────
+
+def get_all_branches() -> list:
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM branches ORDER BY name"
+        ).fetchall()]
+
+
+def add_branch(name: str, code: str = "", address: str = "",
+               phone: str = "", manager: str = "") -> int:
+    with get_connection() as conn:
+        cur = conn.execute(
+            "INSERT INTO branches (name, code, address, phone, manager) "
+            "VALUES (?,?,?,?,?)",
+            (name.strip(), code.strip(), address.strip(),
+             phone.strip(), manager.strip()),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def update_branch(branch_id: int, name: str, code: str = "", address: str = "",
+                  phone: str = "", manager: str = ""):
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE branches SET name=?, code=?, address=?, phone=?, manager=? "
+            "WHERE id=?",
+            (name.strip(), code.strip(), address.strip(),
+             phone.strip(), manager.strip(), branch_id),
+        )
+        conn.commit()
+
+
+def delete_branch(branch_id: int):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM branches WHERE id=?", (branch_id,))
+        conn.commit()
