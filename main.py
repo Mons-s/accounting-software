@@ -823,7 +823,8 @@ class Sidebar(ctk.CTkFrame):
         # User row
         user   = self.app.current_user
         name   = user.get("full_name") or user.get("username", "User")
-        role_l = "Admin" if user.get("role") == "admin" else "Staff"
+        _role_map = {"admin": "Admin", "cashier": "Cashier", "staff": "Staff"}
+        role_l = _role_map.get(user.get("role", "staff"), "Staff")
         inits  = "".join(w[0].upper() for w in name.split()[:2]) or "U"
 
         user_row = ctk.CTkFrame(bottom, fg_color="transparent")
@@ -2002,20 +2003,23 @@ class StockPage(BasePage):
         for w in self.winfo_children():
             w.destroy()
         self._header("Stock Management", "Track product inventory and pricing")
+        is_admin = self.app.current_user.get("role") == "admin"
 
         toolbar = ctk.CTkFrame(self, fg_color="transparent")
         toolbar.pack(fill="x", padx=24, pady=(0, 8))
-        ctk.CTkButton(toolbar, text="+ Add Product", fg_color="#2ecc71",
-                      hover_color="#27ae60", text_color="#000",
-                      command=self._add_product_dialog).pack(side="left")
-        ctk.CTkButton(toolbar, text="📦 Adjust Stock", fg_color="#3498db",
-                      command=self._adjust_stock_dialog).pack(side="left", padx=8)
+        if is_admin:
+            ctk.CTkButton(toolbar, text="+ Add Product", fg_color="#2ecc71",
+                          hover_color="#27ae60", text_color="#000",
+                          command=self._add_product_dialog).pack(side="left")
+            ctk.CTkButton(toolbar, text="📦 Adjust Stock", fg_color="#3498db",
+                          command=self._adjust_stock_dialog).pack(side="left", padx=8)
         ctk.CTkButton(toolbar, text="🔍 Scan Barcode", fg_color="#6c3483",
                       hover_color="#8e44ad",
                       command=lambda: BarcodeScanDialog(self, self.app)).pack(side="left", padx=4)
-        ctk.CTkButton(toolbar, text="🏭 Godowns", fg_color="#1a5276",
-                      hover_color="#2980b9",
-                      command=lambda: self.app.show_page("godowns")).pack(side="left", padx=4)
+        if is_admin:
+            ctk.CTkButton(toolbar, text="🏭 Godowns", fg_color="#1a5276",
+                          hover_color="#2980b9",
+                          command=lambda: self.app.show_page("godowns")).pack(side="left", padx=4)
 
         # Table
         tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
@@ -2024,7 +2028,9 @@ class StockPage(BasePage):
         hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=6)
         hdr.pack(fill="x", padx=12, pady=(12, 2))
         cols = [("SKU", 110), ("Name", 220), ("Unit Price", 110), ("Stock", 90),
-                ("Threshold", 90), ("Unit", 70), ("Status", 90), ("Actions", 180)]
+                ("Threshold", 90), ("Unit", 70), ("Status", 90)]
+        if is_admin:
+            cols.append(("Actions", 180))
         for col, w in cols:
             ctk.CTkLabel(hdr, text=col, width=w,
                          font=ctk.CTkFont(size=11, weight="bold"),
@@ -2057,26 +2063,27 @@ class StockPage(BasePage):
             ctk.CTkLabel(row, text=status, width=90,
                          font=ctk.CTkFont(size=11, weight="bold"),
                          text_color=status_color).pack(side="left", padx=6)
-            ctk.CTkButton(row, text="Edit", width=56, height=26,
-                          fg_color="#0f3460", hover_color="#1a4a8a",
-                          font=ctk.CTkFont(size=11),
-                          command=lambda pid=p["id"]: self._edit_product_dialog(pid)
-                          ).pack(side="left", padx=2)
-            ctk.CTkButton(row, text="📋", width=36, height=26,
-                          fg_color="#1a4a4a", hover_color="#1e6060",
-                          font=ctk.CTkFont(size=11),
-                          command=lambda pp=dict(p): BatchManagementDialog(self, self.app, pp)
-                          ).pack(side="left", padx=2)
-            ctk.CTkButton(row, text="🏷", width=36, height=26,
-                          fg_color="#4a235a", hover_color="#6c3483",
-                          font=ctk.CTkFont(size=11),
-                          command=lambda pp=dict(p): ProductLabelDialog(self, pp)
-                          ).pack(side="left", padx=2)
-            ctk.CTkButton(row, text="Del", width=46, height=26,
-                          fg_color="#7f1f1f", hover_color="#c0392b",
-                          font=ctk.CTkFont(size=11),
-                          command=lambda pid=p["id"], pn=p["name"]: self._delete_product(pid, pn)
-                          ).pack(side="left", padx=2)
+            if is_admin:
+                ctk.CTkButton(row, text="Edit", width=56, height=26,
+                              fg_color="#0f3460", hover_color="#1a4a8a",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda pid=p["id"]: self._edit_product_dialog(pid)
+                              ).pack(side="left", padx=2)
+                ctk.CTkButton(row, text="📋", width=36, height=26,
+                              fg_color="#1a4a4a", hover_color="#1e6060",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda pp=dict(p): BatchManagementDialog(self, self.app, pp)
+                              ).pack(side="left", padx=2)
+                ctk.CTkButton(row, text="🏷", width=36, height=26,
+                              fg_color="#4a235a", hover_color="#6c3483",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda pp=dict(p): ProductLabelDialog(self, pp)
+                              ).pack(side="left", padx=2)
+                ctk.CTkButton(row, text="Del", width=46, height=26,
+                              fg_color="#7f1f1f", hover_color="#c0392b",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda pid=p["id"], pn=p["name"]: self._delete_product(pid, pn)
+                              ).pack(side="left", padx=2)
 
     def _add_product_dialog(self):
         ProductDialog(self, self.app, None)
@@ -2104,12 +2111,14 @@ class ClientsPage(BasePage):
         for w in self.winfo_children():
             w.destroy()
         self._header("Clients", "Manage your client accounts")
+        is_admin = self.app.current_user.get("role") == "admin"
 
         toolbar = ctk.CTkFrame(self, fg_color="transparent")
         toolbar.pack(fill="x", padx=24, pady=(0, 8))
-        ctk.CTkButton(toolbar, text="+ Add Client", fg_color="#2ecc71",
-                      hover_color="#27ae60", text_color="#000",
-                      command=self._add_client_dialog).pack(side="left")
+        if is_admin:
+            ctk.CTkButton(toolbar, text="+ Add Client", fg_color="#2ecc71",
+                          hover_color="#27ae60", text_color="#000",
+                          command=self._add_client_dialog).pack(side="left")
 
         tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
         tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -2184,16 +2193,17 @@ class ClientsPage(BasePage):
                           font=ctk.CTkFont(size=10),
                           command=lambda cid=c["id"], cn=c["name"]: ClientStatementDialog(self, self.app, cid, cn)
                           ).pack(side="left", padx=2)
-            ctk.CTkButton(row, text="Edit", width=48, height=26,
-                          fg_color="#0f3460", hover_color="#1a4a8a",
-                          font=ctk.CTkFont(size=11),
-                          command=lambda cid=c["id"]: self._edit_client_dialog(cid)
-                          ).pack(side="left", padx=2)
-            ctk.CTkButton(row, text="Del", width=38, height=26,
-                          fg_color="#7f1f1f", hover_color="#c0392b",
-                          font=ctk.CTkFont(size=11),
-                          command=lambda cid=c["id"], cn=c["name"]: self._delete_client(cid, cn)
-                          ).pack(side="left", padx=2)
+            if is_admin:
+                ctk.CTkButton(row, text="Edit", width=48, height=26,
+                              fg_color="#0f3460", hover_color="#1a4a8a",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda cid=c["id"]: self._edit_client_dialog(cid)
+                              ).pack(side="left", padx=2)
+                ctk.CTkButton(row, text="Del", width=38, height=26,
+                              fg_color="#7f1f1f", hover_color="#c0392b",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda cid=c["id"], cn=c["name"]: self._delete_client(cid, cn)
+                              ).pack(side="left", padx=2)
 
     def _add_client_dialog(self):
         ClientDialog(self, self.app, None)
