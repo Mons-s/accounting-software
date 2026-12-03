@@ -15,6 +15,7 @@ import re
 import json
 import database as db
 import report_export as rex
+from hsn_codes import HSN_CODES, HSN_LIST, UOM_LIST
 
 INDIAN_STATES = [
     "Andaman & Nicobar Islands", "Andhra Pradesh", "Arunachal Pradesh", "Assam",
@@ -2424,8 +2425,29 @@ class ProductDialog(BaseDialog):
         self.cost      = fld("Cost Price (₹)",        p.get("cost_price", "0"))
         self.stock     = fld("Stock Quantity *",      p.get("stock_quantity", "0"))
         self.threshold = fld("Low Stock Threshold *", p.get("low_stock_threshold", "10"))
-        self.unit      = fld("Unit (pcs/kg/mtrs...)", p.get("unit", "pcs"))
-        self.hsn       = fld("HSN Code",              p.get("hsn_code", ""))
+        # Unit of Measure — dropdown
+        ctk.CTkLabel(scroll, text="Unit (UOM)", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(anchor="w", padx=24, pady=(8, 0))
+        self.unit = ctk.StringVar(value=str(p.get("unit", "pcs")))
+        ctk.CTkComboBox(scroll, values=UOM_LIST, variable=self.unit,
+                        width=200, height=32).pack(padx=24, anchor="w", pady=(2, 0))
+
+        # HSN / SAC Code — searchable combobox with description hint
+        ctk.CTkLabel(scroll, text="HSN / SAC Code", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(anchor="w", padx=24, pady=(8, 0))
+        self.hsn = ctk.StringVar(value=str(p.get("hsn_code", "")))
+        ctk.CTkComboBox(scroll, values=HSN_LIST, variable=self.hsn,
+                        width=200, height=32).pack(padx=24, anchor="w", pady=(2, 0))
+        _hsn_lbl = ctk.CTkLabel(scroll, text="", text_color="#7f8c8d",
+                                 font=ctk.CTkFont(size=10))
+        _hsn_lbl.pack(anchor="w", padx=26, pady=(0, 2))
+
+        def _upd_hsn(*_):
+            _hsn_lbl.configure(text=HSN_CODES.get(self.hsn.get().strip(), ""))
+
+        self.hsn.trace_add("write", _upd_hsn)
+        _upd_hsn()
+
         self.category  = fld("Category",              p.get("category", ""))
 
         ctk.CTkLabel(scroll, text="GST Rate (%)", text_color="#95a5a6",
@@ -5262,6 +5284,12 @@ class InvoiceDialog(ctk.CTkToplevel):
         self.add_rate = ctk.CTkEntry(add_row, width=90, height=32)
         self.add_rate.pack(side="left", padx=(0, 4))
 
+        ctk.CTkLabel(add_row, text="Unit:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(side="left", padx=(6, 2))
+        self.add_unit_var = ctk.StringVar(value="pcs")
+        ctk.CTkComboBox(add_row, values=UOM_LIST, variable=self.add_unit_var,
+                        width=72, height=32).pack(side="left", padx=(0, 4))
+
         ctk.CTkLabel(add_row, text="GST%:", text_color="#95a5a6",
                      font=ctk.CTkFont(size=11)).pack(side="left", padx=(8, 2))
         self.add_gst = ctk.StringVar(value="18")
@@ -5342,6 +5370,7 @@ class InvoiceDialog(ctk.CTkToplevel):
         self.add_rate.delete(0, "end")
         self.add_rate.insert(0, str(p["unit_price"]))
         self.add_gst.set(str(int(p.get("gst_rate", 18))))
+        self.add_unit_var.set(p.get("unit", "pcs"))
 
     def _auto_supply_type(self, client_name=None):
         client = self.client_map.get(client_name or self.client_var.get())
@@ -5395,7 +5424,7 @@ class InvoiceDialog(ctk.CTkToplevel):
             "description": desc,
             "hsn_code":    p["hsn_code"] if p else "",
             "quantity":    qty,
-            "unit":        p["unit"] if p else "pcs",
+            "unit":        self.add_unit_var.get() or (p["unit"] if p else "pcs"),
             "unit_price":  rate,
             "gst_rate":    gst_rate,
             "product_id":  p["id"] if p else None,
