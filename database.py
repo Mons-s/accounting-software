@@ -2325,7 +2325,11 @@ def get_trial_balance(as_of_date):
 
 
 def get_balance_sheet(as_of_date):
-    """Returns dict with assets, liabilities, equity lists + net_income and totals."""
+    """Returns dict with assets, liabilities, equity lists + net_income and totals.
+
+    net_income = ledger journal entries + invoices/purchases not yet journal-posted,
+    so the Balance Sheet agrees with P&L even before full auto-posting is implemented.
+    """
     with get_connection() as conn:
         rows = conn.execute("""
             SELECT la.code, la.name, la.account_type,
@@ -2339,6 +2343,7 @@ def get_balance_sheet(as_of_date):
             ORDER BY la.code
         """, (as_of_date,)).fetchall()
 
+        # Net income from manual journal vouchers (Income/Expense accounts)
         ni_row = conn.execute("""
             SELECT
                 COALESCE(SUM(CASE WHEN la.account_type='Income'  THEN jl.credit - jl.debit ELSE 0 END), 0) -
@@ -2348,6 +2353,20 @@ def get_balance_sheet(as_of_date):
             LEFT JOIN journal_entry_lines jl ON la.id = jl.account_id
             LEFT JOIN journal_entries je ON jl.journal_id = je.id
                 AND je.entry_date <= ?
+        """, (as_of_date,)).fetchone()
+
+        # Revenue and cost from invoices/purchases (POS transactions not yet journal-posted)
+        inv_row = conn.execute("""
+            SELECT COALESCE(SUM(subtotal), 0) AS net_sales
+            FROM invoices
+            WHERE invoice_date <= ?
+              AND status NOT IN ('Cancelled')
+        """, (as_of_date,)).fetchone()
+
+        pur_row = conn.execute("""
+            SELECT COALESCE(SUM(subtotal), 0) AS purchase_cost
+            FROM purchases
+            WHERE bill_date <= ?
         """, (as_of_date,)).fetchone()
 
     assets, liabilities, equity = [], [], []
@@ -2364,7 +2383,11 @@ def get_balance_sheet(as_of_date):
             d["balance"] = -d["raw_balance"]         # credit-normal: negate
             equity.append(d)
 
-    net_income    = dict(ni_row)["net_income"] if ni_row else 0.0
+    ni_ledger    = float(dict(ni_row)["net_income"]   if ni_row  else 0)
+    ni_invoices  = float(dict(inv_row)["net_sales"]   if inv_row else 0)
+    ni_purchases = float(dict(pur_row)["purchase_cost"] if pur_row else 0)
+    net_income   = ni_ledger + ni_invoices - ni_purchases
+
     total_assets  = sum(d["balance"] for d in assets)
     total_liab    = sum(d["balance"] for d in liabilities)
     total_equity  = sum(d["balance"] for d in equity) + net_income
