@@ -3770,9 +3770,9 @@ def get_gstr1(from_date, to_date):
 
 
 def get_gstr3b(from_date, to_date):
-    """GSTR-3B: Monthly summary return data (output tax only; ITC not tracked)."""
+    """GSTR-3B: Monthly summary return data (output tax + ITC from purchase bills)."""
     with get_connection() as conn:
-        row = conn.execute("""
+        out_row = conn.execute("""
             SELECT COALESCE(SUM(subtotal),    0) AS taxable_value,
                    COALESCE(SUM(cgst_total),  0) AS cgst,
                    COALESCE(SUM(sgst_total),  0) AS sgst,
@@ -3782,22 +3782,33 @@ def get_gstr3b(from_date, to_date):
             WHERE invoice_date BETWEEN ? AND ?
               AND status NOT IN ('Cancelled')
         """, (from_date, to_date)).fetchone()
-    d = dict(row)
+
+        itc_row = conn.execute("""
+            SELECT COALESCE(SUM(cgst_total), 0) AS cgst_itc,
+                   COALESCE(SUM(sgst_total), 0) AS sgst_itc,
+                   COALESCE(SUM(igst_total), 0) AS igst_itc
+            FROM purchases
+            WHERE bill_date BETWEEN ? AND ?
+        """, (from_date, to_date)).fetchone()
+
+    d   = dict(out_row)
+    itc = dict(itc_row)
     total_out = d["cgst"] + d["sgst"] + d["igst"]
+    total_itc = itc["cgst_itc"] + itc["sgst_itc"] + itc["igst_itc"]
     return {
         "taxable_value": d["taxable_value"],
         "cgst_out":  d["cgst"],
         "sgst_out":  d["sgst"],
         "igst_out":  d["igst"],
         "total_out": total_out,
-        "cgst_itc":  0.0,
-        "sgst_itc":  0.0,
-        "igst_itc":  0.0,
-        "total_itc": 0.0,
-        "net_cgst":  d["cgst"],
-        "net_sgst":  d["sgst"],
-        "net_igst":  d["igst"],
-        "net_total": total_out,
+        "cgst_itc":  itc["cgst_itc"],
+        "sgst_itc":  itc["sgst_itc"],
+        "igst_itc":  itc["igst_itc"],
+        "total_itc": total_itc,
+        "net_cgst":  max(0.0, d["cgst"] - itc["cgst_itc"]),
+        "net_sgst":  max(0.0, d["sgst"] - itc["sgst_itc"]),
+        "net_igst":  max(0.0, d["igst"] - itc["igst_itc"]),
+        "net_total": max(0.0, total_out - total_itc),
         "grand_total": d["grand_total"],
     }
 

@@ -12500,19 +12500,21 @@ class GSTReportsPage(BasePage):
         drow("Total Output Tax Liability", data["total_out"],
              bold=True, bg="#0f3460", val_color="#2ecc71")
 
-        sec_hdr("4.  Eligible Input Tax Credit (ITC)")
-        drow("     CGST ITC",         data["cgst_itc"], val_color="#95a5a6")
-        drow("     SGST / UTGST ITC", data["sgst_itc"], val_color="#95a5a6",
+        sec_hdr("4.  Eligible Input Tax Credit (ITC)  — from purchase bills")
+        itc_color = "#2ecc71" if data["total_itc"] > 0 else "#95a5a6"
+        drow("     CGST ITC",         data["cgst_itc"], val_color=itc_color)
+        drow("     SGST / UTGST ITC", data["sgst_itc"], val_color=itc_color,
              bg="#16213e")
-        drow("     IGST ITC",         data["igst_itc"], val_color="#95a5a6")
-        note = ctk.CTkFrame(self._area, fg_color="#2c2c1a", corner_radius=4)
-        note.pack(fill="x", padx=20, pady=4)
-        ctk.CTkLabel(note,
-                     text="⚠  Purchase invoices are not tracked — ITC is ₹ 0.00",
-                     font=ctk.CTkFont(size=10), text_color="#f39c12"
-                     ).pack(anchor="w", padx=12, pady=6)
+        drow("     IGST ITC",         data["igst_itc"], val_color=itc_color)
+        if data["total_itc"] == 0:
+            note = ctk.CTkFrame(self._area, fg_color="#1a1a2e", corner_radius=4)
+            note.pack(fill="x", padx=20, pady=4)
+            ctk.CTkLabel(note,
+                         text="ℹ  No purchase bills in this period — add bills in Purchases to track ITC",
+                         font=ctk.CTkFont(size=10), text_color="#7f8c8d"
+                         ).pack(anchor="w", padx=12, pady=6)
         drow("Total ITC Available", data["total_itc"],
-             bold=True, bg="#0f3460", val_color="#95a5a6")
+             bold=True, bg="#0f3460", val_color=itc_color)
 
         ctk.CTkFrame(self._area, fg_color="#2c3e50", height=1
                      ).pack(fill="x", padx=20, pady=12)
@@ -12529,11 +12531,13 @@ class GSTReportsPage(BasePage):
                 messagebox.showinfo("Export", "Generate GSTR-1 first."); return
             _run_export(rex.export_gstr1_pdf, "GSTR1.pdf",
                         self._last_data_gstr1, self._last_from, self._last_to, firm)
-        else:
+        elif self._active_tab == "gstr3b":
             if not self._last_data_gstr3b:
                 messagebox.showinfo("Export", "Generate GSTR-3B first."); return
             _run_export(rex.export_gstr3b_pdf, "GSTR3B.pdf",
                         self._last_data_gstr3b, self._last_from, self._last_to, firm)
+        else:
+            messagebox.showinfo("Export", "Switch to GSTR-1 or GSTR-3B tab to export PDF.")
 
     def _export_excel(self):
         firm = (db.get_firm_settings() or {}).get("firm_name", "")
@@ -12542,11 +12546,13 @@ class GSTReportsPage(BasePage):
                 messagebox.showinfo("Export", "Generate GSTR-1 first."); return
             _run_export(rex.export_gstr1_excel, "GSTR1.xlsx",
                         self._last_data_gstr1, self._last_from, self._last_to, firm)
-        else:
+        elif self._active_tab == "gstr3b":
             if not self._last_data_gstr3b:
                 messagebox.showinfo("Export", "Generate GSTR-3B first."); return
             _run_export(rex.export_gstr3b_excel, "GSTR3B.xlsx",
                         self._last_data_gstr3b, self._last_from, self._last_to, firm)
+        else:
+            messagebox.showinfo("Export", "Switch to GSTR-1 or GSTR-3B tab to export Excel.")
 
     def _export_csv(self):
         if self._active_tab == "gstr1":
@@ -12554,11 +12560,13 @@ class GSTReportsPage(BasePage):
                 messagebox.showinfo("Export", "Generate GSTR-1 first."); return
             _run_export(rex.export_gstr1_csv, "GSTR1.csv",
                         self._last_data_gstr1, self._last_from, self._last_to)
-        else:
+        elif self._active_tab == "gstr3b":
             if not self._last_data_gstr3b:
                 messagebox.showinfo("Export", "Generate GSTR-3B first."); return
             _run_export(rex.export_gstr3b_csv, "GSTR3B.csv",
                         self._last_data_gstr3b, self._last_from, self._last_to)
+        else:
+            messagebox.showinfo("Export", "Switch to GSTR-1 or GSTR-3B tab to export CSV.")
 
     def _show_ai_insights(self):
         d1  = self._last_data_gstr1
@@ -12569,19 +12577,24 @@ class GSTReportsPage(BasePage):
         from_d, to_d = self._last_from, self._last_to
         parts = [f"You are a GST compliance advisor for an Indian business.\n\nPeriod: {from_d} to {to_d}\n"]
         if d1:
+            g = d1.get("grand", {})
+            total_inv = len(d1.get("b2b", [])) + len(d1.get("b2c", []))
+            total_tax = g.get("cgst", 0) + g.get("sgst", 0) + g.get("igst", 0)
             parts.append(
                 f"\nGSTR-1 (Outward Supplies):\n"
-                f"  Invoices: {d1.get('total_invoices', 0)}\n"
-                f"  Taxable Value: ₹{d1.get('total_taxable', 0):,.0f}\n"
-                f"  Total Tax Collected: ₹{d1.get('total_tax', 0):,.0f}\n"
+                f"  Total Invoices: {total_inv} (B2B: {len(d1.get('b2b',[]))}, B2C: {len(d1.get('b2c',[]))})\n"
+                f"  Taxable Value: ₹{g.get('taxable', 0):,.0f}\n"
+                f"  CGST: ₹{g.get('cgst', 0):,.0f}  SGST: ₹{g.get('sgst', 0):,.0f}  IGST: ₹{g.get('igst', 0):,.0f}\n"
+                f"  Total Tax Collected: ₹{total_tax:,.0f}\n"
             )
         if d3b:
             parts.append(
                 f"\nGSTR-3B Summary:\n"
-                f"  Total Tax Payable: ₹{d3b.get('total_tax', 0):,.0f}\n"
-                f"  CGST: ₹{d3b.get('cgst', 0):,.0f}\n"
-                f"  SGST: ₹{d3b.get('sgst', 0):,.0f}\n"
-                f"  IGST: ₹{d3b.get('igst', 0):,.0f}\n"
+                f"  Taxable Value: ₹{d3b.get('taxable_value', 0):,.0f}\n"
+                f"  Output Tax — CGST: ₹{d3b.get('cgst_out', 0):,.0f}  SGST: ₹{d3b.get('sgst_out', 0):,.0f}  IGST: ₹{d3b.get('igst_out', 0):,.0f}\n"
+                f"  Total Output Tax: ₹{d3b.get('total_out', 0):,.0f}\n"
+                f"  ITC Available: ₹{d3b.get('total_itc', 0):,.0f}\n"
+                f"  Net GST Payable: ₹{d3b.get('net_total', 0):,.0f}\n"
             )
         parts.append(
             "\nProvide 4 GST compliance insights numbered 1–4: "
