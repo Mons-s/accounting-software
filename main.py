@@ -3697,13 +3697,19 @@ class TallyImportDialog(ctk.CTkToplevel):
         self._tab = ctk.CTkTabview(self, fg_color="#0d1117")
         self._tab.pack(fill="both", expand=True, padx=12, pady=4)
         self._tab.add("Clients")
+        self._tab.add("Vendors")
         self._tab.add("Products")
         self._tab.add("Invoices")
+        self._tab.add("Purchases")
+        self._tab.add("Ledger Accts")
         self._tab.add("Log")
 
         self._client_list  = self._make_list(self._tab.tab("Clients"))
+        self._vendor_list  = self._make_list(self._tab.tab("Vendors"))
         self._product_list = self._make_list(self._tab.tab("Products"))
         self._invoice_list = self._make_list(self._tab.tab("Invoices"))
+        self._purchase_list = self._make_list(self._tab.tab("Purchases"))
+        self._lacct_list   = self._make_list(self._tab.tab("Ledger Accts"))
         self._log_box      = ctk.CTkTextbox(self._tab.tab("Log"),
                                             fg_color="#0f1b2d", font=ctk.CTkFont(size=10),
                                             state="disabled")
@@ -3753,8 +3759,11 @@ class TallyImportDialog(ctk.CTkToplevel):
 
         self._data = data
         ledgers   = data["ledgers"]
+        vendors   = data.get("vendors", [])
         stock     = data["stock_items"]
         vouchers  = data["vouchers"]
+        purchases = data.get("purchases", [])
+        laccounts = data.get("ledger_accounts", [])
 
         # Populate Clients tab
         self._clear_list(self._client_list)
@@ -3762,6 +3771,13 @@ class TallyImportDialog(ctk.CTkToplevel):
         for c in ledgers:
             self._add_row(self._client_list,
                           [c["name"], c["gstin"] or "—", c["state"] or "—", c["phone"] or "—"])
+
+        # Populate Vendors tab
+        self._clear_list(self._vendor_list)
+        self._add_header(self._vendor_list, ["Name", "GSTIN", "State", "Phone"])
+        for v in vendors:
+            self._add_row(self._vendor_list,
+                          [v["name"], v["gstin"] or "—", v["state"] or "—", v["phone"] or "—"])
 
         # Populate Products tab
         self._clear_list(self._product_list)
@@ -3780,11 +3796,33 @@ class TallyImportDialog(ctk.CTkToplevel):
                            v["party_name"], str(len(v["items"])),
                            f"₹{v['grand_total']:,.2f}"])
 
+        # Populate Purchases tab
+        self._clear_list(self._purchase_list)
+        self._add_header(self._purchase_list, ["Bill #", "Date", "Vendor", "Items", "Total"])
+        for p in purchases:
+            self._add_row(self._purchase_list,
+                          [p["bill_number"], p["bill_date"],
+                           p["party_name"], str(len(p["items"])),
+                           f"₹{p['grand_total']:,.2f}"])
+
+        # Populate Ledger Accounts tab
+        self._clear_list(self._lacct_list)
+        self._add_header(self._lacct_list, ["Name", "Type", "Group", "OB Dr", "OB Cr"])
+        for a in laccounts:
+            ob_dr = f"₹{a['ob_debit']:,.2f}" if a['ob_debit'] else "—"
+            ob_cr = f"₹{a['ob_credit']:,.2f}" if a['ob_credit'] else "—"
+            self._add_row(self._lacct_list,
+                          [a["name"], a["account_type"],
+                           a.get("parent_group", ""), ob_dr, ob_cr])
+
+        total = len(ledgers) + len(vendors) + len(stock) + len(vouchers) + len(purchases) + len(laccounts)
         self._status_lbl.configure(
-            text=f"Found: {len(ledgers)} clients · {len(stock)} products · {len(vouchers)} invoices",
+            text=(f"Found: {len(ledgers)} clients · {len(vendors)} vendors · "
+                  f"{len(stock)} products · {len(vouchers)} invoices · "
+                  f"{len(purchases)} purchases · {len(laccounts)} ledger accounts"),
             text_color="#27ae60"
         )
-        state = "normal" if (ledgers or stock or vouchers) else "disabled"
+        state = "normal" if total else "disabled"
         self._import_btn.configure(state=state)
 
     def _add_header(self, frame, cols):
@@ -3819,15 +3857,22 @@ class TallyImportDialog(ctk.CTkToplevel):
         self._tab.set("Log")
 
         conflict = self._conflict_var.get()
-        counts = {"clients": 0, "products": 0, "invoices": 0, "skipped": 0, "errors": 0}
+        counts = {"clients": 0, "vendors": 0, "products": 0, "invoices": 0,
+                  "purchases": 0, "ledger_accounts": 0, "skipped": 0, "errors": 0}
 
         # ── existing lookup maps ─────────────────────────────────────
         existing_clients  = {c["name"].lower(): dict(c) for c in db.get_all_clients()}
+        existing_vendors  = {v["name"].lower(): dict(v) for v in db.get_all_vendors()}
         existing_products = {p["name"].lower(): dict(p) for p in db.get_all_products()}
         existing_invoices = {
             str(inv["invoice_number"]).lower()
             for inv in db.get_all_invoices()
         }
+        existing_purchases = {
+            str(p["bill_number"]).lower()
+            for p in db.get_all_purchases()
+        }
+        existing_accounts = {a["name"].lower() for a in db.get_all_accounts()}
 
         # ── Import clients ───────────────────────────────────────────
         for c in self._data["ledgers"]:
@@ -3884,6 +3929,69 @@ class TallyImportDialog(ctk.CTkToplevel):
             except Exception as e:
                 self._log(f"[Error] Product {name}: {e}")
                 counts["errors"] += 1
+
+        # ── Import vendors ───────────────────────────────────────────
+        for v in self._data.get("vendors", []):
+            name = v["name"]
+            key  = name.lower()
+            try:
+                if key in existing_vendors:
+                    if conflict == "update":
+                        ev = existing_vendors[key]
+                        db.update_vendor(ev["id"], name, v["gstin"], v["phone"],
+                                         v["email"], v["address"], v["state"])
+                        self._log(f"[Updated] Vendor: {name}")
+                        counts["vendors"] += 1
+                    else:
+                        self._log(f"[Skipped] Vendor exists: {name}")
+                        counts["skipped"] += 1
+                else:
+                    db.add_vendor(name, v["gstin"], v["phone"],
+                                  v["email"], v["address"], v["state"])
+                    existing_vendors[key] = {"name": name}
+                    self._log(f"[Added] Vendor: {name}")
+                    counts["vendors"] += 1
+            except Exception as e:
+                self._log(f"[Error] Vendor {name}: {e}")
+                counts["errors"] += 1
+
+        # ── Import ledger accounts ────────────────────────────────────
+        import datetime as _dt_mod
+        ob_lines = []
+        for a in self._data.get("ledger_accounts", []):
+            name = a["name"]
+            key  = name.lower()
+            try:
+                if key in existing_accounts:
+                    self._log(f"[Skipped] Ledger account exists: {name}")
+                    counts["skipped"] += 1
+                else:
+                    acc_id = db.create_ledger_account(name, a["account_type"])
+                    if acc_id:
+                        existing_accounts.add(key)
+                        self._log(f"[Added] Ledger account: {name} ({a['account_type']})")
+                        counts["ledger_accounts"] += 1
+                        if a.get("ob_debit") or a.get("ob_credit"):
+                            ob_lines.append({
+                                "account_id": acc_id,
+                                "debit": a.get("ob_debit", 0.0),
+                                "credit": a.get("ob_credit", 0.0),
+                            })
+                    else:
+                        self._log(f"[Skipped] Ledger account exists: {name}")
+                        counts["skipped"] += 1
+            except Exception as e:
+                self._log(f"[Error] Ledger account {name}: {e}")
+                counts["errors"] += 1
+
+        # Post opening balances as a journal entry if any
+        if ob_lines:
+            try:
+                ob_date = _dt_mod.date.today().strftime("%Y-%m-%d")
+                db.save_opening_balances("tally", ob_date, ob_lines)
+                self._log(f"[OB] Posted {len(ob_lines)} opening balance lines (reference OB-tally)")
+            except Exception as e:
+                self._log(f"[OB] Error posting opening balances: {e}")
 
         # Refresh client map after import
         existing_clients = {c["name"].lower(): dict(c) for c in db.get_all_clients()}
@@ -3942,17 +4050,107 @@ class TallyImportDialog(ctk.CTkToplevel):
                 self._log(f"[Error] Invoice {inv_no}: {e}")
                 counts["errors"] += 1
 
+        # Refresh vendor map after vendor import
+        existing_vendors = {v["name"].lower(): dict(v) for v in db.get_all_vendors()}
+
+        # ── Import purchases ─────────────────────────────────────────
+        for p in self._data.get("purchases", []):
+            bill_no = p["bill_number"]
+            if bill_no.lower() in existing_purchases:
+                self._log(f"[Skipped] Purchase exists: {bill_no}")
+                counts["skipped"] += 1
+                continue
+
+            party_key = p["party_name"].lower()
+            vendor = existing_vendors.get(party_key)
+            if not vendor:
+                try:
+                    db.add_vendor(p["party_name"])
+                    existing_vendors = {v["name"].lower(): dict(v) for v in db.get_all_vendors()}
+                    vendor = existing_vendors.get(party_key)
+                except Exception:
+                    pass
+
+            if not vendor:
+                self._log(f"[Error] Purchase {bill_no}: vendor '{p['party_name']}' not found")
+                counts["errors"] += 1
+                continue
+
+            if not p["items"]:
+                self._log(f"[Skipped] Purchase {bill_no}: no line items")
+                counts["skipped"] += 1
+                continue
+
+            try:
+                from datetime import datetime as _dt2, timedelta as _td2
+                bill_date = p["bill_date"] or _dt2.today().strftime("%Y-%m-%d")
+                try:
+                    due_date = (_dt2.strptime(bill_date, "%Y-%m-%d") +
+                                _td2(days=30)).strftime("%Y-%m-%d")
+                except ValueError:
+                    due_date = bill_date
+
+                supply_type = p.get("supply_type", "intra")
+
+                # Build purchase items with tax computation
+                pur_items = []
+                for it in p["items"]:
+                    qty   = it["quantity"]
+                    price = it["unit_price"]
+                    gst   = it["gst_rate"]
+                    taxable = round(qty * price, 2)
+                    if supply_type == "intra":
+                        cgst = round(taxable * gst / 200, 2)
+                        sgst = round(taxable * gst / 200, 2)
+                        igst = 0.0
+                    else:
+                        cgst = sgst = 0.0
+                        igst = round(taxable * gst / 100, 2)
+                    total_amt = round(taxable + cgst + sgst + igst, 2)
+                    pur_items.append({
+                        "description": it["description"],
+                        "quantity": qty,
+                        "unit_price": price,
+                        "gst_rate": gst,
+                        "taxable_value": taxable,
+                        "cgst_amt": cgst,
+                        "sgst_amt": sgst,
+                        "igst_amt": igst,
+                        "total_amt": total_amt,
+                    })
+
+                db.save_purchase(
+                    vendor_id=vendor["id"],
+                    bill_number=bill_no,
+                    bill_date=bill_date,
+                    due_date=due_date,
+                    items=pur_items,
+                    supply_type=supply_type,
+                    payment_mode="Credit",
+                )
+                existing_purchases.add(bill_no.lower())
+                self._log(f"[Added] Purchase: {bill_no} ({p['party_name']})")
+                counts["purchases"] += 1
+            except Exception as e:
+                self._log(f"[Error] Purchase {bill_no}: {e}")
+                counts["errors"] += 1
+
         summary = (
             f"\n── Import complete ──\n"
-            f"  Clients:  {counts['clients']} imported\n"
-            f"  Products: {counts['products']} imported\n"
-            f"  Invoices: {counts['invoices']} imported\n"
-            f"  Skipped:  {counts['skipped']}\n"
-            f"  Errors:   {counts['errors']}\n"
+            f"  Clients:        {counts['clients']} imported\n"
+            f"  Vendors:        {counts['vendors']} imported\n"
+            f"  Products:       {counts['products']} imported\n"
+            f"  Invoices:       {counts['invoices']} imported\n"
+            f"  Purchases:      {counts['purchases']} imported\n"
+            f"  Ledger Accts:   {counts['ledger_accounts']} imported\n"
+            f"  Skipped:        {counts['skipped']}\n"
+            f"  Errors:         {counts['errors']}\n"
         )
         self._log(summary)
         self._status_lbl.configure(
-            text=f"Done — {counts['clients']} clients, {counts['products']} products, {counts['invoices']} invoices imported.",
+            text=(f"Done — {counts['clients']} clients, {counts['vendors']} vendors, "
+                  f"{counts['products']} products, {counts['invoices']} invoices, "
+                  f"{counts['purchases']} purchases imported."),
             text_color="#27ae60"
         )
         self._import_btn.configure(state="normal", text="▶  Import All")

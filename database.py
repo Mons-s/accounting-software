@@ -2044,6 +2044,37 @@ def get_all_accounts():
         ).fetchall()
 
 
+def create_ledger_account(name, account_type, code=None):
+    """
+    Create a new ledger account with an auto-generated code if none given.
+    Returns the new account id, or None if name already exists.
+    """
+    _type_prefix = {
+        "Asset": "1", "Liability": "2", "Income": "3",
+        "Expense": "4", "Equity": "5",
+    }
+    with get_connection() as conn:
+        existing = conn.execute(
+            "SELECT id FROM ledger_accounts WHERE name = ?", (name,)
+        ).fetchone()
+        if existing:
+            return None
+        if not code:
+            prefix = _type_prefix.get(account_type, "9")
+            # Find next available code in range prefix100–prefix999
+            row = conn.execute(
+                "SELECT MAX(CAST(code AS INTEGER)) AS mx FROM ledger_accounts "
+                "WHERE code LIKE ?", (f"{prefix}%",)
+            ).fetchone()
+            last = int(row["mx"] or 0) if row and row["mx"] else int(f"{prefix}099")
+            code = str(max(last + 1, int(f"{prefix}100")))
+        cur = conn.execute(
+            "INSERT INTO ledger_accounts (code, name, account_type) VALUES (?, ?, ?)",
+            (code, name, account_type),
+        )
+        return cur.lastrowid
+
+
 def get_account_balances():
     """Returns all accounts with total_debit, total_credit columns."""
     with get_connection() as conn:
