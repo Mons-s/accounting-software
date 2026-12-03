@@ -873,6 +873,22 @@ def _migrate_db():
                 )
             """)
 
+        # Financial years + opening-balance tracking
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "financial_years" not in tables:
+            conn.execute("""
+                CREATE TABLE financial_years (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name        TEXT    NOT NULL UNIQUE,
+                    start_date  TEXT    NOT NULL,
+                    end_date    TEXT    NOT NULL,
+                    status      TEXT    NOT NULL DEFAULT 'open',
+                    is_current  INTEGER NOT NULL DEFAULT 0,
+                    closed_at   TEXT    DEFAULT NULL,
+                    created_at  TEXT    DEFAULT (datetime('now'))
+                )
+            """)
+
         conn.commit()
 
     _seed_ledger_accounts()
@@ -4121,6 +4137,207 @@ def import_bank_csv(account_id, filepath):
     except Exception as e:
         return 0, [str(e)]
     return count, errors
+
+
+# ── Financial Year Management ─────────────────────────────────────────────────
+
+def get_financial_years():
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM financial_years ORDER BY start_date DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_current_financial_year():
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM financial_years WHERE is_current = 1 LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_financial_year(name, start_date, end_date):
+    with get_connection() as conn:
+        try:
+            conn.execute(
+                "INSERT INTO financial_years (name, start_date, end_date) VALUES (?, ?, ?)",
+                (name, start_date, end_date),
+            )
+        except Exception as e:
+            raise ValueError(str(e))
+
+
+def set_current_financial_year(fy_id):
+    with get_connection() as conn:
+        conn.execute("UPDATE financial_years SET is_current = 0")
+        conn.execute("UPDATE financial_years SET is_current = 1 WHERE id = ?", (fy_id,))
+
+
+def get_opening_balances(fy_id):
+    """Return list of {account_id, account_code, account_name, account_type, debit, credit}."""
+    ref = f"OB-{fy_id}"
+    with get_connection() as conn:
+        # Get all balance-sheet accounts
+        accounts = conn.execute(
+            "SELECT id, code, name, account_type FROM ledger_accounts "
+            "WHERE account_type IN ('Asset','Liability','Equity') ORDER BY code"
+        ).fetchall()
+        # Get existing OB lines if any
+        ob_lines = conn.execute(
+            """
+            SELECT jl.account_id, jl.debit, jl.credit
+            FROM journal_entry_lines jl
+            JOIN journal_entries je ON jl.journal_id = je.id
+            WHERE je.reference = ?
+            """,
+            (ref,),
+        ).fetchall()
+    ob_map = {r["account_id"]: (float(r["debit"]), float(r["credit"])) for r in ob_lines}
+    result = []
+    for a in accounts:
+        dr, cr = ob_map.get(a["id"], (0.0, 0.0))
+        result.append({
+            "account_id": a["id"],
+            "account_code": a["code"],
+            "account_name": a["name"],
+            "account_type": a["account_type"],
+            "debit": dr,
+            "credit": cr,
+        })
+    return result
+
+
+def save_opening_balances(fy_id, start_date, balances):
+    """
+    balances: list of {account_id, debit, credit}.
+    Creates or replaces the OB journal entry for this FY.
+    """
+    ref = f"OB-{fy_id}"
+    lines = [(b["account_id"], float(b.get("debit") or 0), float(b.get("credit") or 0))
+             for b in balances
+             if float(b.get("debit") or 0) or float(b.get("credit") or 0)]
+    if not lines:
+        return
+    with get_connection() as conn:
+        # Delete existing OB entry
+        old = conn.execute(
+            "SELECT id FROM journal_entries WHERE reference = ?", (ref,)
+        ).fetchone()
+        if old:
+            conn.execute("DELETE FROM journal_entry_lines WHERE journal_id = ?", (old["id"],))
+            conn.execute("DELETE FROM journal_entries WHERE id = ?", (old["id"],))
+        # Create new OB entry
+        cur = conn.execute(
+            "INSERT INTO journal_entries (entry_date, narration, reference) VALUES (?, ?, ?)",
+            (start_date, "Opening Balances", ref),
+        )
+        je_id = cur.lastrowid
+        for acc_id, dr, cr in lines:
+            conn.execute(
+                "INSERT INTO journal_entry_lines (journal_id, account_id, debit, credit) VALUES (?, ?, ?, ?)",
+                (je_id, acc_id, dr, cr),
+            )
+
+
+def close_financial_year(fy_id):
+    """
+    Year-end closing:
+      - Dr each Income account (zero out)
+      - Cr each Expense account (zero out)
+      - Net → Retained Earnings (5002)
+    Marks year as closed.
+    """
+    with get_connection() as conn:
+        fy = conn.execute(
+            "SELECT * FROM financial_years WHERE id = ?", (fy_id,)
+        ).fetchone()
+        if not fy:
+            raise ValueError("Financial year not found")
+        if dict(fy)["status"] == "closed":
+            raise ValueError("Year already closed")
+
+        end_date = dict(fy)["end_date"]
+        ref = f"YE-{fy_id}"
+
+        # Net balances for income/expense accounts up to end_date
+        rows = conn.execute(
+            """
+            SELECT la.id, la.account_type,
+                   COALESCE(SUM(jl.credit),0) - COALESCE(SUM(jl.debit),0) AS net
+            FROM ledger_accounts la
+            LEFT JOIN journal_entry_lines jl ON la.id = jl.account_id
+            LEFT JOIN journal_entries je ON jl.journal_id = je.id
+                AND je.entry_date <= ?
+            WHERE la.account_type IN ('Income','Expense')
+            GROUP BY la.id
+            """,
+            (end_date,),
+        ).fetchall()
+
+        # Also include invoice/purchase net income
+        inv = conn.execute(
+            "SELECT COALESCE(SUM(subtotal),0) AS v FROM invoices "
+            "WHERE invoice_date <= ? AND status NOT IN ('Cancelled')", (end_date,)
+        ).fetchone()
+        pur = conn.execute(
+            "SELECT COALESCE(SUM(subtotal),0) AS v FROM purchases WHERE bill_date <= ?",
+            (end_date,),
+        ).fetchone()
+        inv_net = float(inv["v"]) if inv else 0.0
+        pur_net = float(pur["v"]) if pur else 0.0
+
+        lines = []  # (account_id, debit, credit)
+        net_income = 0.0
+        for r in rows:
+            net = float(r["net"])
+            if net == 0:
+                continue
+            if r["account_type"] == "Income":
+                # Income has credit balance; debit to close
+                if net > 0:
+                    lines.append((r["id"], net, 0))
+                    net_income += net
+            else:  # Expense
+                # Expense has debit balance (net = credit-debit < 0 usually); credit to close
+                if net < 0:
+                    lines.append((r["id"], 0, abs(net)))
+                    net_income -= abs(net)
+
+        net_income += inv_net - pur_net
+
+        # Find Retained Earnings account
+        re = conn.execute(
+            "SELECT id FROM ledger_accounts WHERE code = '5002' LIMIT 1"
+        ).fetchone()
+        if not re:
+            re = conn.execute(
+                "SELECT id FROM ledger_accounts "
+                "WHERE account_type = 'Equity' AND name LIKE '%Retained%' LIMIT 1"
+            ).fetchone()
+        if re and net_income != 0:
+            if net_income > 0:
+                lines.append((re["id"], 0, net_income))
+            else:
+                lines.append((re["id"], abs(net_income), 0))
+
+        if lines:
+            cur = conn.execute(
+                "INSERT INTO journal_entries (entry_date, narration, reference) VALUES (?, ?, ?)",
+                (end_date, "Year-End Closing Entry", ref),
+            )
+            je_id = cur.lastrowid
+            for acc_id, dr, cr in lines:
+                conn.execute(
+                    "INSERT INTO journal_entry_lines (journal_id, account_id, debit, credit) VALUES (?, ?, ?, ?)",
+                    (je_id, acc_id, dr, cr),
+                )
+
+        from datetime import datetime as _dt
+        conn.execute(
+            "UPDATE financial_years SET status='closed', is_current=0, closed_at=? WHERE id=?",
+            (_dt.now().strftime("%Y-%m-%d %H:%M:%S"), fy_id),
+        )
 
 
 # ── Backup ───────────────────────────────────────────────────────────────────

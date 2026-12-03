@@ -135,6 +135,7 @@ class App(ctk.CTk):
         "trial_balance", "cash_flow", "client_ledger", "aging",
         "gst_reports", "bank_recon", "day_book",
         "reminders", "alerts", "daily_closing",
+        "fin_year",
     })
 
     def _show_page(self, name):
@@ -189,6 +190,7 @@ class App(ctk.CTk):
                 "shifts":        ShiftsPage,
                 "daily_closing": DailyClosingPage,
                 "branches":      BranchesPage,
+                "fin_year":      FinancialYearPage,
                 "settings": SettingsPage,
             }
             try:
@@ -785,6 +787,7 @@ class Sidebar(ctk.CTkFrame):
         ("alerts",         "◎  Alerts"),
         ("expenses",       "◈  Expenses"),
         ("ledger",         "≡  Ledger"),
+        ("fin_year",       "◈  Financial Year"),
         ("reports",        "◈  Reports"),
         ("sales_summary",  "◈  Sales Summary"),
         ("item_movement",  "⇅  Item Movement"),
@@ -806,7 +809,7 @@ class Sidebar(ctk.CTkFrame):
     NAV_SECTIONS = [
         ("MAIN",    ["dashboard", "orders", "stock", "stock_valuation", "clients"]),
         ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "vendor_aging", "cdn", "tds"]),
-        ("FINANCE", ["advances", "cheques", "expenses", "ledger"]),
+        ("FINANCE", ["advances", "cheques", "expenses", "ledger", "fin_year"]),
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
                      "cash_flow", "client_ledger", "aging", "gst_reports",
@@ -16669,6 +16672,287 @@ class ShiftsPage(ctk.CTkFrame):
         self._tree.tag_configure("exact", foreground="#2ecc71")
         self._tree.tag_configure("warn",  foreground="#f59e0b")
         self._tree.tag_configure("bad",   foreground="#e74c3c")
+
+
+# ── Financial Year Management ─────────────────────────────────────────────────
+
+class FinancialYearPage(BasePage):
+    """Financial year management + opening balances."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._build()
+
+    # ── layout ──────────────────────────────────────────────────────────────
+    def _build(self):
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.pack(fill="x", padx=24, pady=(18, 0))
+        ctk.CTkLabel(hdr, text="Financial Year Management",
+                     font=ctk.CTkFont(size=22, weight="bold"),
+                     text_color=COLORS["text"]).pack(side="left")
+
+        self._tabs = ctk.CTkTabview(self, fg_color=COLORS["card_bg"])
+        self._tabs.pack(fill="both", expand=True, padx=24, pady=12)
+
+        self._tabs.add("Financial Years")
+        self._tabs.add("Opening Balances")
+
+        self._build_fy_tab(self._tabs.tab("Financial Years"))
+        self._build_ob_tab(self._tabs.tab("Opening Balances"))
+
+    # ── Financial Years tab ──────────────────────────────────────────────────
+    def _build_fy_tab(self, tab):
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        # Create-new row
+        form = ctk.CTkFrame(tab, fg_color=COLORS["sidebar"])
+        form.grid(row=0, column=0, sticky="ew", padx=8, pady=8)
+        ctk.CTkLabel(form, text="Name:", text_color=COLORS["text_muted"],
+                     font=ctk.CTkFont(size=12)).pack(side="left", padx=(12, 4))
+        self._fy_name = ctk.CTkEntry(form, width=150, placeholder_text="FY 2024-25")
+        self._fy_name.pack(side="left", padx=4)
+        ctk.CTkLabel(form, text="Start:", text_color=COLORS["text_muted"],
+                     font=ctk.CTkFont(size=12)).pack(side="left", padx=(10, 4))
+        self._fy_start = ctk.CTkEntry(form, width=110, placeholder_text="YYYY-MM-DD")
+        self._fy_start.pack(side="left", padx=4)
+        ctk.CTkLabel(form, text="End:", text_color=COLORS["text_muted"],
+                     font=ctk.CTkFont(size=12)).pack(side="left", padx=(10, 4))
+        self._fy_end = ctk.CTkEntry(form, width=110, placeholder_text="YYYY-MM-DD")
+        self._fy_end.pack(side="left", padx=4)
+        ctk.CTkButton(form, text="+ Create", width=90,
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
+                      command=self._create_fy).pack(side="left", padx=(12, 8), pady=8)
+
+        # Table
+        import tkinter.ttk as _ttk
+        style = _ttk.Style()
+        style.configure("FY.Treeview",
+                        background=COLORS["card_bg"], fieldbackground=COLORS["card_bg"],
+                        foreground=COLORS["text"], rowheight=32, font=("Segoe UI", 11))
+        style.configure("FY.Treeview.Heading",
+                        background=COLORS["sidebar"], foreground=COLORS["text_muted"],
+                        font=("Segoe UI", 10, "bold"))
+        style.map("FY.Treeview", background=[("selected", COLORS["accent"])])
+
+        tbl_frame = ctk.CTkFrame(tab, fg_color=COLORS["card_bg"])
+        tbl_frame.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        tbl_frame.columnconfigure(0, weight=1)
+        tbl_frame.rowconfigure(0, weight=1)
+
+        cols = ("id", "name", "start_date", "end_date", "status", "current")
+        self._fy_tree = _ttk.Treeview(tbl_frame, columns=cols, show="headings",
+                                       style="FY.Treeview", selectmode="browse")
+        heads = {
+            "id": ("#", 40), "name": ("Name", 160), "start_date": ("Start Date", 100),
+            "end_date": ("End Date", 100), "status": ("Status", 80), "current": ("Current", 70),
+        }
+        for col, (head, width) in heads.items():
+            self._fy_tree.heading(col, text=head)
+            self._fy_tree.column(col, width=width, minwidth=width, anchor="center")
+        self._fy_tree.column("name", anchor="w")
+
+        vsb = _ttk.Scrollbar(tbl_frame, orient="vertical", command=self._fy_tree.yview)
+        self._fy_tree.configure(yscrollcommand=vsb.set)
+        self._fy_tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+
+        # Action buttons
+        btn_row = ctk.CTkFrame(tab, fg_color="transparent")
+        btn_row.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 8))
+        ctk.CTkButton(btn_row, text="Set as Current", width=130,
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
+                      command=self._set_current_fy).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btn_row, text="Close Year", width=110,
+                      fg_color=COLORS["danger"], hover_color="#b91c1c",
+                      command=self._close_fy).pack(side="left", padx=4)
+
+    # ── Opening Balances tab ─────────────────────────────────────────────────
+    def _build_ob_tab(self, tab):
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(2, weight=1)
+
+        ctrl = ctk.CTkFrame(tab, fg_color=COLORS["sidebar"])
+        ctrl.grid(row=0, column=0, sticky="ew", padx=8, pady=8)
+        ctk.CTkLabel(ctrl, text="Financial Year:", text_color=COLORS["text_muted"],
+                     font=ctk.CTkFont(size=12)).pack(side="left", padx=(12, 4))
+        self._ob_fy_var = ctk.StringVar(value="")
+        self._ob_fy_menu = ctk.CTkOptionMenu(ctrl, variable=self._ob_fy_var, values=["—"],
+                                              width=200, command=self._load_ob)
+        self._ob_fy_menu.pack(side="left", padx=4)
+        ctk.CTkButton(ctrl, text="Post Opening Balances", width=180,
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
+                      command=self._post_ob).pack(side="right", padx=12, pady=8)
+
+        # Column headers
+        hdr_frame = ctk.CTkFrame(tab, fg_color=COLORS["sidebar"])
+        hdr_frame.grid(row=1, column=0, sticky="ew", padx=8)
+        for col_text, w in [("Code", 80), ("Account Name", 300), ("Type", 100),
+                             ("Debit (Dr)", 120), ("Credit (Cr)", 120)]:
+            ctk.CTkLabel(hdr_frame, text=col_text,
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=COLORS["text_muted"],
+                         width=w, anchor="w").pack(side="left", padx=4, pady=4)
+
+        # Scrollable body
+        self._ob_body = ctk.CTkScrollableFrame(tab, fg_color=COLORS["card_bg"])
+        self._ob_body.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self._ob_rows: list = []  # list of {account_id, dr_var, cr_var}
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+    def refresh(self):
+        self._refresh_fy_list()
+        self._refresh_ob_menu()
+
+    def _refresh_fy_list(self):
+        for row in self._fy_tree.get_children():
+            self._fy_tree.delete(row)
+        for fy in db.get_financial_years():
+            cur_mark = "✔" if fy.get("is_current") else ""
+            self._fy_tree.insert("", "end", values=(
+                fy["id"], fy["name"], fy["start_date"], fy["end_date"],
+                fy.get("status", "open").capitalize(), cur_mark,
+            ))
+            if fy.get("is_current"):
+                self._fy_tree.tag_configure("current", foreground=COLORS["accent"])
+
+    def _refresh_ob_menu(self):
+        fys = db.get_financial_years()
+        labels = [f"{fy['name']} ({fy['start_date']})" for fy in fys]
+        self._ob_fy_data = fys
+        if labels:
+            self._ob_fy_menu.configure(values=labels)
+            if not self._ob_fy_var.get() or self._ob_fy_var.get() == "—":
+                # default to current year if exists
+                curr = db.get_current_financial_year()
+                if curr:
+                    lbl = f"{curr['name']} ({curr['start_date']})"
+                    self._ob_fy_var.set(lbl)
+                else:
+                    self._ob_fy_var.set(labels[0])
+            self._load_ob(self._ob_fy_var.get())
+        else:
+            self._ob_fy_menu.configure(values=["—"])
+            self._ob_fy_var.set("—")
+
+    def _selected_ob_fy(self):
+        label = self._ob_fy_var.get()
+        for fy in getattr(self, "_ob_fy_data", []):
+            if f"{fy['name']} ({fy['start_date']})" == label:
+                return fy
+        return None
+
+    def _load_ob(self, _=None):
+        fy = self._selected_ob_fy()
+        for w in self._ob_body.winfo_children():
+            w.destroy()
+        self._ob_rows = []
+        if not fy:
+            return
+        balances = db.get_opening_balances(fy["id"])
+        for i, bal in enumerate(balances):
+            row_frame = ctk.CTkFrame(self._ob_body, fg_color="transparent")
+            row_frame.pack(fill="x", pady=1)
+            ctk.CTkLabel(row_frame, text=bal["account_code"],
+                         width=80, anchor="w",
+                         text_color=COLORS["text_muted"],
+                         font=ctk.CTkFont(size=11)).pack(side="left", padx=4)
+            ctk.CTkLabel(row_frame, text=bal["account_name"],
+                         width=300, anchor="w",
+                         text_color=COLORS["text"],
+                         font=ctk.CTkFont(size=11)).pack(side="left", padx=4)
+            ctk.CTkLabel(row_frame, text=bal["account_type"],
+                         width=100, anchor="w",
+                         text_color=COLORS["text_muted"],
+                         font=ctk.CTkFont(size=11)).pack(side="left", padx=4)
+            dr_var = ctk.StringVar(value=f"{bal['debit']:.2f}" if bal['debit'] else "")
+            cr_var = ctk.StringVar(value=f"{bal['credit']:.2f}" if bal['credit'] else "")
+            ctk.CTkEntry(row_frame, textvariable=dr_var, width=110,
+                         font=ctk.CTkFont(size=11), justify="right").pack(side="left", padx=4)
+            ctk.CTkEntry(row_frame, textvariable=cr_var, width=110,
+                         font=ctk.CTkFont(size=11), justify="right").pack(side="left", padx=4)
+            self._ob_rows.append({
+                "account_id": bal["account_id"],
+                "dr_var": dr_var,
+                "cr_var": cr_var,
+            })
+
+    # ── actions ──────────────────────────────────────────────────────────────
+    def _create_fy(self):
+        name  = self._fy_name.get().strip()
+        start = self._fy_start.get().strip()
+        end   = self._fy_end.get().strip()
+        if not (name and start and end):
+            messagebox.showwarning("Missing Fields", "Please fill Name, Start Date and End Date.", parent=self)
+            return
+        import re as _re
+        _date_re = _re.compile(r"^\d{4}-\d{2}-\d{2}$")
+        if not (_date_re.match(start) and _date_re.match(end)):
+            messagebox.showwarning("Invalid Date", "Dates must be YYYY-MM-DD.", parent=self)
+            return
+        try:
+            db.create_financial_year(name, start, end)
+        except ValueError as e:
+            messagebox.showerror("Error", str(e), parent=self)
+            return
+        self._fy_name.delete(0, "end")
+        self._fy_start.delete(0, "end")
+        self._fy_end.delete(0, "end")
+        self.refresh()
+
+    def _set_current_fy(self):
+        sel = self._fy_tree.selection()
+        if not sel:
+            messagebox.showwarning("No Selection", "Select a financial year first.", parent=self)
+            return
+        fy_id = int(self._fy_tree.item(sel[0])["values"][0])
+        db.set_current_financial_year(fy_id)
+        self.refresh()
+
+    def _close_fy(self):
+        sel = self._fy_tree.selection()
+        if not sel:
+            messagebox.showwarning("No Selection", "Select a financial year to close.", parent=self)
+            return
+        fy_id   = int(self._fy_tree.item(sel[0])["values"][0])
+        fy_name = self._fy_tree.item(sel[0])["values"][1]
+        if not messagebox.askyesno(
+            "Close Year",
+            f"Close '{fy_name}'?\n\nThis will create a year-end closing journal entry "
+            "and mark the year as closed. This cannot be undone.",
+            parent=self,
+        ):
+            return
+        try:
+            db.close_financial_year(fy_id)
+        except ValueError as e:
+            messagebox.showerror("Error", str(e), parent=self)
+            return
+        messagebox.showinfo("Year Closed", f"'{fy_name}' has been closed.", parent=self)
+        self.refresh()
+
+    def _post_ob(self):
+        fy = self._selected_ob_fy()
+        if not fy:
+            messagebox.showwarning("No Selection", "Select a financial year first.", parent=self)
+            return
+        balances = []
+        for row in self._ob_rows:
+            try:
+                dr = float(row["dr_var"].get() or 0)
+            except ValueError:
+                dr = 0.0
+            try:
+                cr = float(row["cr_var"].get() or 0)
+            except ValueError:
+                cr = 0.0
+            balances.append({"account_id": row["account_id"], "debit": dr, "credit": cr})
+        try:
+            db.save_opening_balances(fy["id"], fy["start_date"], balances)
+        except Exception as e:
+            messagebox.showerror("Error", str(e), parent=self)
+            return
+        messagebox.showinfo("Saved", "Opening balances saved.", parent=self)
 
 
 # ── Shared denomination cash-count widget ─────────────────────────────────────
