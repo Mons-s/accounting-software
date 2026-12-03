@@ -125,10 +125,25 @@ class App(ctk.CTk):
 
     _STAFF_PAGES = frozenset({"dashboard", "orders", "stock", "clients",
                               "invoices", "payments", "alerts"})
+    _ACCOUNTANT_PAGES = frozenset({
+        "dashboard", "stock", "stock_valuation",
+        "invoices", "payments", "purchases", "cdn", "tds",
+        "advances", "cheques", "expenses", "ledger",
+        "fixed_assets", "payroll",
+        "reports", "sales_summary", "item_movement", "balance_sheet",
+        "trial_balance", "cash_flow", "client_ledger", "aging",
+        "gst_reports", "bank_recon", "day_book",
+        "reminders", "alerts",
+    })
 
     def _show_page(self, name):
-        # Role gate — staff cannot navigate to admin-only pages
-        if self.current_user.get("role") != "admin" and name not in self._STAFF_PAGES:
+        role = self.current_user.get("role")
+        if role == "admin":
+            pass
+        elif role == "accountant":
+            if name not in self._ACCOUNTANT_PAGES:
+                return
+        elif name not in self._STAFF_PAGES:
             return
 
         if self.current_page:
@@ -673,7 +688,7 @@ class AddEditUserDialog(ctk.CTkToplevel):
             row=5, column=0, sticky="w", padx=24, pady=(6, 0))
         self._role_var = ctk.StringVar(value="staff")
         ctk.CTkSegmentedButton(
-            self, values=["admin", "staff", "cashier"],
+            self, values=["admin", "accountant", "staff", "cashier"],
             variable=self._role_var,
             font=ctk.CTkFont(size=13),
         ).grid(row=6, column=0, padx=24, pady=(2, 0), sticky="ew")
@@ -823,7 +838,7 @@ class Sidebar(ctk.CTkFrame):
         # User row
         user   = self.app.current_user
         name   = user.get("full_name") or user.get("username", "User")
-        _role_map = {"admin": "Admin", "cashier": "Cashier", "staff": "Staff"}
+        _role_map = {"admin": "Admin", "accountant": "Accountant", "cashier": "Cashier", "staff": "Staff"}
         role_l = _role_map.get(user.get("role", "staff"), "Staff")
         inits  = "".join(w[0].upper() for w in name.split()[:2]) or "U"
 
@@ -901,11 +916,16 @@ class Sidebar(ctk.CTkFrame):
 
         role      = self.app.current_user.get("role", "staff")
         staff_pgs = {"dashboard","orders","stock","clients","invoices","payments","alerts"}
+        acct_pgs  = App._ACCOUNTANT_PAGES
         nav_dict  = dict(self.NAV_ITEMS)
 
         for section_name, keys in self.NAV_SECTIONS:
-            visible = [k for k in keys
-                       if role == "admin" or k in staff_pgs]
+            if role == "admin":
+                visible = list(keys)
+            elif role == "accountant":
+                visible = [k for k in keys if k in acct_pgs]
+            else:
+                visible = [k for k in keys if k in staff_pgs]
             if not visible:
                 continue
 
@@ -3012,16 +3032,19 @@ class InvoicesPage(BasePage):
         # ── Toolbar: new invoice + search + filter + export ───────────────────
         tb = ctk.CTkFrame(self, fg_color="transparent")
         tb.pack(fill="x", padx=24, pady=(0, 8))
+        _inv_role = self.app.current_user.get("role")
+        _inv_can_write = _inv_role in ("admin", "staff")
 
-        ctk.CTkButton(tb, text="+ New Invoice", fg_color="#2ecc71",
-                      hover_color="#27ae60", text_color="#000",
-                      command=self._new_invoice).pack(side="left")
+        if _inv_can_write:
+            ctk.CTkButton(tb, text="+ New Invoice", fg_color="#2ecc71",
+                          hover_color="#27ae60", text_color="#000",
+                          command=self._new_invoice).pack(side="left")
 
-        ctk.CTkButton(tb, text="🔁 Recurring", width=110, height=32,
-                      fg_color="#1a3a5c", hover_color="#2355c2",
-                      font=ctk.CTkFont(size=12),
-                      command=lambda: RecurringInvoicesDialog(self, self.app)
-                      ).pack(side="left", padx=(8, 0))
+            ctk.CTkButton(tb, text="🔁 Recurring", width=110, height=32,
+                          fg_color="#1a3a5c", hover_color="#2355c2",
+                          font=ctk.CTkFont(size=12),
+                          command=lambda: RecurringInvoicesDialog(self, self.app)
+                          ).pack(side="left", padx=(8, 0))
 
         # Search entry
         self._search_var = ctk.StringVar(value=self._search)
@@ -3134,39 +3157,40 @@ class InvoicesPage(BasePage):
                               font=ctk.CTkFont(size=10),
                               command=lambda iid=inv["id"]: self._email_share(iid)
                               ).pack(side="left", padx=2)
-                if inv["status"] == "Draft":
-                    ctk.CTkButton(row, text="✉ Send", width=58, height=26,
-                                  fg_color="#1a3a5c", hover_color="#2355c2",
+                if _inv_can_write:
+                    if inv["status"] == "Draft":
+                        ctk.CTkButton(row, text="✉ Send", width=58, height=26,
+                                      fg_color="#1a3a5c", hover_color="#2355c2",
+                                      font=ctk.CTkFont(size=10),
+                                      command=lambda iid=inv["id"]: self._mark_sent(iid)
+                                      ).pack(side="left", padx=2)
+                    if inv["status"] in ("Draft", "Sent", "Partially Paid"):
+                        ctk.CTkButton(row, text="💰 Pay", width=60, height=26,
+                                      fg_color="#1a5c1a", hover_color="#27ae60",
+                                      font=ctk.CTkFont(size=10),
+                                      command=lambda iid=inv["id"], iv=inv: PaymentDialog(self, self.app, iid, iv)
+                                      ).pack(side="left", padx=2)
+                    # IRN button: green if generated, grey otherwise
+                    irn_color = "#1a7a1a" if inv.get("einvoice_status") == "Generated" else "#2c3e50"
+                    irn_text  = "✓ IRN" if inv.get("einvoice_status") == "Generated" else "IRN"
+                    ctk.CTkButton(row, text=irn_text, width=46, height=26,
+                                  fg_color=irn_color, hover_color="#16a085",
                                   font=ctk.CTkFont(size=10),
-                                  command=lambda iid=inv["id"]: self._mark_sent(iid)
+                                  command=lambda iid=inv["id"]: EInvoiceDialog(self, self.app, iid)
                                   ).pack(side="left", padx=2)
-                if inv["status"] in ("Draft", "Sent", "Partially Paid"):
-                    ctk.CTkButton(row, text="💰 Pay", width=60, height=26,
-                                  fg_color="#1a5c1a", hover_color="#27ae60",
+                    # EWB button: green if generated
+                    ewb_color = "#1a5c7a" if inv.get("ewb_status") == "Generated" else "#2c3e50"
+                    ewb_text  = "✓ EWB" if inv.get("ewb_status") == "Generated" else "🚚 EWB"
+                    ctk.CTkButton(row, text=ewb_text, width=52, height=26,
+                                  fg_color=ewb_color, hover_color="#2980b9",
                                   font=ctk.CTkFont(size=10),
-                                  command=lambda iid=inv["id"], iv=inv: PaymentDialog(self, self.app, iid, iv)
+                                  command=lambda iid=inv["id"]: EWayBillDialog(self, self.app, iid)
                                   ).pack(side="left", padx=2)
-                # IRN button: green if generated, grey otherwise
-                irn_color = "#1a7a1a" if inv.get("einvoice_status") == "Generated" else "#2c3e50"
-                irn_text  = "✓ IRN" if inv.get("einvoice_status") == "Generated" else "IRN"
-                ctk.CTkButton(row, text=irn_text, width=46, height=26,
-                              fg_color=irn_color, hover_color="#16a085",
-                              font=ctk.CTkFont(size=10),
-                              command=lambda iid=inv["id"]: EInvoiceDialog(self, self.app, iid)
-                              ).pack(side="left", padx=2)
-                # EWB button: green if generated
-                ewb_color = "#1a5c7a" if inv.get("ewb_status") == "Generated" else "#2c3e50"
-                ewb_text  = "✓ EWB" if inv.get("ewb_status") == "Generated" else "🚚 EWB"
-                ctk.CTkButton(row, text=ewb_text, width=52, height=26,
-                              fg_color=ewb_color, hover_color="#2980b9",
-                              font=ctk.CTkFont(size=10),
-                              command=lambda iid=inv["id"]: EWayBillDialog(self, self.app, iid)
-                              ).pack(side="left", padx=2)
-                ctk.CTkButton(row, text="Del", width=38, height=26,
-                              fg_color="#7f1f1f", hover_color="#c0392b",
-                              font=ctk.CTkFont(size=10),
-                              command=lambda iid=inv["id"], inum=inv["invoice_number"]: self._delete(iid, inum)
-                              ).pack(side="left", padx=2)
+                    ctk.CTkButton(row, text="Del", width=38, height=26,
+                                  fg_color="#7f1f1f", hover_color="#c0392b",
+                                  font=ctk.CTkFont(size=10),
+                                  command=lambda iid=inv["id"], inum=inv["invoice_number"]: self._delete(iid, inum)
+                                  ).pack(side="left", padx=2)
 
     def _on_search(self):
         self._search = self._search_var.get()
