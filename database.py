@@ -3928,14 +3928,21 @@ def get_gst_summary(from_date, to_date):
 # ── Bank Reconciliation ──────────────────────────────────────────────────────
 
 def get_bank_accounts():
-    """Return ledger accounts suitable for bank reconciliation (Cash/Bank assets)."""
+    """Return ledger accounts suitable for bank reconciliation (Cash/Bank assets only)."""
     with get_connection() as conn:
         rows = conn.execute("""
             SELECT id, code, name FROM ledger_accounts
             WHERE account_type = 'Asset'
             ORDER BY code
         """).fetchall()
-    return [dict(r) for r in rows]
+    # Keep accounts whose name suggests cash or a bank account; fall back to all Assets
+    # if none match (empty database / custom chart of accounts).
+    _BANK_KEYWORDS = ("bank", "cash", "current", "savings", "cheque", "wallet", "petty")
+    filtered = [
+        dict(r) for r in rows
+        if any(k in r["name"].lower() for k in _BANK_KEYWORDS)
+    ]
+    return filtered if filtered else [dict(r) for r in rows]
 
 
 def get_bank_statement_lines(account_id, from_date, to_date):
