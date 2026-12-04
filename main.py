@@ -2617,11 +2617,22 @@ class ClientsPage(BasePage):
                              font=ctk.CTkFont(size=11),
                              text_color="#555").pack(side="left", padx=4)
 
-            ctk.CTkButton(row, text="Statement", width=84, height=26,
+            ctk.CTkButton(row, text="Statement", width=80, height=26,
                           fg_color="#1a3a5c", hover_color="#2355c2",
                           font=ctk.CTkFont(size=10),
                           command=lambda cid=c["id"], cn=c["name"]: ClientStatementDialog(self, self.app, cid, cn)
                           ).pack(side="left", padx=2)
+            # WhatsApp quick-chat button (only if phone is set)
+            phone_raw = str(c.get("phone") or "").strip()
+            if phone_raw:
+                wa_phone = phone_raw.replace(" ", "").replace("-", "").replace("+", "")
+                if not wa_phone.startswith("91"):
+                    wa_phone = "91" + wa_phone.lstrip("0")
+                ctk.CTkButton(row, text="📱", width=30, height=26,
+                              fg_color="#075e54", hover_color="#128c7e",
+                              font=ctk.CTkFont(size=10),
+                              command=lambda ph=wa_phone: webbrowser.open(f"https://wa.me/{ph}")
+                              ).pack(side="left", padx=2)
             if is_admin:
                 ctk.CTkButton(row, text="Edit", width=48, height=26,
                               fg_color="#0f3460", hover_color="#1a4a8a",
@@ -5290,25 +5301,35 @@ class WhatsAppShareDialog(ctk.CTkToplevel):
         return phone
 
     def _default_message(self) -> str:
+        import urllib.parse as _up
         inv  = self._inv
         firm = self._firm
         firm_name = firm.get("firm_name") or "Us"
+        upi_id    = firm.get("upi_id", "").strip() if firm else ""
         due_date  = inv.get("due_date") or ""
+        amount    = inv.get("grand_total", 0)
+        inv_no    = inv.get("invoice_number", "")
         lines = [
             f"Dear {inv.get('client_name') or 'Customer'},",
             "",
             "Please find your invoice details below:",
-            f"  Invoice No : {inv.get('invoice_number', '')}",
+            f"  Invoice No : {inv_no}",
             f"  Date       : {inv.get('invoice_date', '')}",
-            f"  Amount Due : ₹{inv.get('grand_total', 0):,.2f}",
+            f"  Amount Due : ₹{amount:,.2f}",
         ]
         if due_date:
             lines.append(f"  Due By     : {due_date}")
+        if upi_id:
+            upi_link = (f"upi://pay?pa={_up.quote(upi_id)}"
+                        f"&pn={_up.quote(firm_name)}"
+                        f"&am={amount:.2f}&cu=INR"
+                        f"&tn={_up.quote(inv_no)}")
+            lines += ["", f"💳 Pay now: {upi_link}"]
         lines += [
             "",
             "Kindly arrange payment at your earliest convenience.",
             "",
-            f"Regards,",
+            "Regards,",
             firm_name,
         ]
         return "\n".join(lines)
@@ -12176,7 +12197,7 @@ class ReminderSendDialog(ctk.CTkToplevel):
         self.inv = inv
         self.on_sent = on_sent
         self.title(f"Send Reminder — {inv['invoice_number']}")
-        self.geometry("560x600")
+        self.geometry("560x640")
         self.grab_set()
         self._build()
 
@@ -12199,15 +12220,27 @@ class ReminderSendDialog(ctk.CTkToplevel):
             ctk.CTkLabel(r, text=val, font=ctk.CTkFont(size=11, weight="bold"),
                          anchor="w").pack(side="left")
 
-        ctk.CTkLabel(self, text="Method:", text_color="#95a5a6",
-                     font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
+        # Method
+        meth_row = ctk.CTkFrame(self, fg_color="transparent")
+        meth_row.pack(fill="x", padx=20, pady=(4, 0))
+        ctk.CTkLabel(meth_row, text="Method:", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11), width=70, anchor="w").pack(side="left")
         self.method_var = ctk.StringVar(value="WhatsApp")
-        ctk.CTkOptionMenu(self, values=self.METHODS, variable=self.method_var,
-                          width=200, command=self._update_template).pack(anchor="w", padx=20, pady=(2, 8))
+        ctk.CTkOptionMenu(meth_row, values=self.METHODS, variable=self.method_var,
+                          width=160, command=self._on_method_change).pack(side="left", padx=(0, 16))
+
+        # Phone number row (shown when WA is selected)
+        ctk.CTkLabel(meth_row, text="Phone (with country code):", text_color="#95a5a6",
+                     font=ctk.CTkFont(size=11)).pack(side="left")
+        raw_phone = str(inv.get("client_phone") or "").strip()
+        self._phone_var = ctk.StringVar(value=self._clean_phone(raw_phone))
+        self._phone_entry = ctk.CTkEntry(meth_row, textvariable=self._phone_var, width=150,
+                                          placeholder_text="91XXXXXXXXXX")
+        self._phone_entry.pack(side="left", padx=(4, 0))
 
         ctk.CTkLabel(self, text="Message (editable):", text_color="#95a5a6",
-                     font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
-        self.msg_box = ctk.CTkTextbox(self, height=160, font=ctk.CTkFont(size=11))
+                     font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20, pady=(8, 0))
+        self.msg_box = ctk.CTkTextbox(self, height=170, font=ctk.CTkFont(size=11))
         self.msg_box.pack(fill="x", padx=20, pady=(2, 8))
         self._update_template()
 
@@ -12218,27 +12251,60 @@ class ReminderSendDialog(ctk.CTkToplevel):
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.pack(pady=(0, 16))
+        self._wa_btn = ctk.CTkButton(btns, text="📱 Open in WhatsApp", width=160,
+                      fg_color="#075e54", hover_color="#128c7e",
+                      command=self._open_whatsapp)
+        self._wa_btn.pack(side="left", padx=4)
         ctk.CTkButton(btns, text="📋 Copy Message", width=130,
                       fg_color="#2c3e50", hover_color="#3d5166",
                       command=self._copy_msg).pack(side="left", padx=4)
-        ctk.CTkButton(btns, text="✔ Mark as Sent", width=130,
+        ctk.CTkButton(btns, text="✔ Mark Sent", width=100,
                       fg_color="#1a6a3a", hover_color="#238a4f",
                       command=self._mark_sent).pack(side="left", padx=4)
-        ctk.CTkButton(btns, text="Cancel", width=90,
+        ctk.CTkButton(btns, text="Cancel", width=80,
                       fg_color="#2c3e50", hover_color="#3d5166",
                       command=self.destroy).pack(side="left", padx=4)
+        self._on_method_change("WhatsApp")
 
-    def _update_template(self, *_):
+    def _clean_phone(self, raw: str) -> str:
+        phone = raw.replace(" ", "").replace("-", "").replace("+", "")
+        if phone and not phone.startswith("91"):
+            phone = "91" + phone.lstrip("0")
+        return phone
+
+    def _on_method_change(self, method):
+        if method == "WhatsApp":
+            self._phone_entry.configure(state="normal")
+            self._wa_btn.configure(state="normal", fg_color="#075e54")
+        else:
+            self._wa_btn.configure(state="disabled", fg_color="#2c3e50")
+        self._update_template(method)
+
+    def _update_template(self, method=None):
         inv = self.inv
-        method = self.method_var.get()
+        if method is None:
+            method = self.method_var.get()
         firm = db.get_firm_settings()
-        firm_name = firm.get("firm_name", "Our Company") if firm else "Our Company"
+        fs = dict(firm) if firm else {}
+        firm_name = fs.get("firm_name") or "Our Company"
+        upi_id    = fs.get("upi_id", "").strip()
         due = inv.get("due_date") or "—"
         bal = f"₹{inv['balance_due']:,.2f}"
+        bal_num = inv['balance_due']
         inv_no = inv["invoice_number"]
         client = inv["client_name"]
         days = inv["days_overdue"]
         overdue_note = f" (overdue by {days} days)" if days > 0 else ""
+
+        # Build UPI pay link for WhatsApp messages
+        upi_line = ""
+        if upi_id and method not in ("Email", "Phone Call", "In Person"):
+            import urllib.parse as _up
+            upi_link = (f"upi://pay?pa={_up.quote(upi_id)}"
+                        f"&pn={_up.quote(firm_name)}"
+                        f"&am={bal_num:.2f}&cu=INR"
+                        f"&tn={_up.quote(inv_no)}")
+            upi_line = f"\n💳 Pay now: {upi_link}\n"
 
         if method == "Email":
             msg = (f"Subject: Payment Reminder — Invoice {inv_no}\n\n"
@@ -12253,7 +12319,8 @@ class ReminderSendDialog(ctk.CTkToplevel):
             msg = (f"Dear {client},\n\n"
                    f"This is a gentle reminder for Invoice *{inv_no}*{overdue_note}.\n"
                    f"Amount due: *{bal}*\n"
-                   f"Due date: {due}\n\n"
+                   f"Due date: {due}\n"
+                   f"{upi_line}\n"
                    f"Please arrange payment at your earliest convenience. "
                    f"For any queries, feel free to reach out.\n\n"
                    f"Thank you,\n{firm_name}")
@@ -12267,12 +12334,27 @@ class ReminderSendDialog(ctk.CTkToplevel):
         self.clipboard_append(msg)
         messagebox.showinfo("Copied", "Message copied to clipboard.")
 
-    def _mark_sent(self):
+    def _open_whatsapp(self):
+        import urllib.parse
+        phone = self._clean_phone(self._phone_var.get().strip())
+        msg   = self.msg_box.get("1.0", "end").strip()
+        if not msg:
+            messagebox.showwarning("Validation", "Message cannot be empty.", parent=self)
+            return
+        encoded = urllib.parse.quote(msg)
+        url = (f"https://wa.me/{phone}?text={encoded}"
+               if phone else f"https://wa.me/?text={encoded}")
+        webbrowser.open(url)
+        # Auto-log the reminder
+        self._mark_sent(silent=True)
+
+    def _mark_sent(self, silent=False):
         today = datetime.now().strftime("%Y-%m-%d")
         method = self.method_var.get()
         notes = self.notes_entry.get().strip()
         db.add_payment_reminder(self.inv["id"], today, method, notes)
-        messagebox.showinfo("Recorded", f"Reminder logged for {self.inv['invoice_number']}.")
+        if not silent:
+            messagebox.showinfo("Recorded", f"Reminder logged for {self.inv['invoice_number']}.")
         if self.on_sent:
             self.on_sent()
         self.destroy()
