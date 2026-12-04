@@ -447,6 +447,24 @@ def _migrate_db():
             if col not in inv_cols:
                 conn.execute(f"ALTER TABLE invoices ADD COLUMN {col} {ddl}")
 
+        # Leave Balances table (migration for existing DBs)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "leave_balances" not in tables:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS leave_balances (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+                    year        INTEGER NOT NULL,
+                    cl_total    REAL NOT NULL DEFAULT 12,
+                    cl_used     REAL NOT NULL DEFAULT 0,
+                    pl_total    REAL NOT NULL DEFAULT 15,
+                    pl_used     REAL NOT NULL DEFAULT 0,
+                    sl_total    REAL NOT NULL DEFAULT 7,
+                    sl_used     REAL NOT NULL DEFAULT 0,
+                    UNIQUE(employee_id, year)
+                )
+            """)
+
         # Credit / Debit Notes tables
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "credit_debit_notes" not in tables:
@@ -781,6 +799,24 @@ def _migrate_db():
                     notes                   TEXT    DEFAULT '',
                     created_at              TEXT    DEFAULT (datetime('now')),
                     UNIQUE(employee_id, month, year)
+                )
+            """)
+
+        # Leave Balances table
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "leave_balances" not in tables:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS leave_balances (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+                    year        INTEGER NOT NULL,
+                    cl_total    REAL NOT NULL DEFAULT 12,
+                    cl_used     REAL NOT NULL DEFAULT 0,
+                    pl_total    REAL NOT NULL DEFAULT 15,
+                    pl_used     REAL NOT NULL DEFAULT 0,
+                    sl_total    REAL NOT NULL DEFAULT 7,
+                    sl_used     REAL NOT NULL DEFAULT 0,
+                    UNIQUE(employee_id, year)
                 )
             """)
 
@@ -5265,6 +5301,38 @@ def mark_payroll_paid(payroll_id: int, payment_date: str, payment_ref: str = "")
 def delete_payroll(payroll_id: int):
     with get_connection() as conn:
         conn.execute("DELETE FROM payroll_months WHERE id=?", (payroll_id,))
+        conn.commit()
+
+
+# ── Leave Management ──────────────────────────────────────────────────────────
+
+def get_all_leave_balances(year: int):
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT e.id AS employee_id, e.emp_code, e.name, e.department,
+                   COALESCE(lb.cl_total, 12) AS cl_total, COALESCE(lb.cl_used, 0) AS cl_used,
+                   COALESCE(lb.pl_total, 15) AS pl_total, COALESCE(lb.pl_used, 0) AS pl_used,
+                   COALESCE(lb.sl_total,  7) AS sl_total, COALESCE(lb.sl_used, 0) AS sl_used
+            FROM employees e
+            LEFT JOIN leave_balances lb ON lb.employee_id=e.id AND lb.year=?
+            WHERE e.status='Active'
+            ORDER BY e.emp_code
+        """, (year,)).fetchall()
+
+
+def upsert_leave_balance(emp_id: int, year: int,
+                          cl_total: float, cl_used: float,
+                          pl_total: float, pl_used: float,
+                          sl_total: float, sl_used: float):
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO leave_balances (employee_id, year, cl_total, cl_used, pl_total, pl_used, sl_total, sl_used)
+            VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(employee_id, year) DO UPDATE SET
+                cl_total=excluded.cl_total, cl_used=excluded.cl_used,
+                pl_total=excluded.pl_total, pl_used=excluded.pl_used,
+                sl_total=excluded.sl_total, sl_used=excluded.sl_used
+        """, (emp_id, year, cl_total, cl_used, pl_total, pl_used, sl_total, sl_used))
         conn.commit()
 
 

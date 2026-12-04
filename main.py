@@ -13,6 +13,8 @@ import sys
 
 import re
 import json
+import csv
+import webbrowser
 import database as db
 import report_export as rex
 from hsn_codes import HSN_CODES, HSN_LIST, UOM_LIST
@@ -15924,9 +15926,11 @@ class PayrollPage(BasePage):
         self._tabs.pack(fill="both", expand=True, padx=20, pady=(0, 10))
         self._tabs.add("👤  Employees")
         self._tabs.add("💰  Payroll Register")
+        self._tabs.add("🗓  Leave")
 
         self._build_employees_tab(self._tabs.tab("👤  Employees"))
         self._build_register_tab(self._tabs.tab("💰  Payroll Register"))
+        self._build_leave_tab(self._tabs.tab("🗓  Leave"))
 
     def _build_employees_tab(self, parent):
         # Status filter
@@ -16003,6 +16007,9 @@ class PayrollPage(BasePage):
         self._reg_year_var = ctk.StringVar(value=str(today.year))
         ctk.CTkOptionMenu(fb, variable=self._reg_year_var, values=years, width=80,
                           command=lambda _: self._refresh_register()).pack(side="left")
+        ctk.CTkButton(fb, text="⬇ Export CSV", width=100, height=28, fg_color="#2c3e50",
+                      hover_color="#34495e", font=ctk.CTkFont(size=11),
+                      command=self._export_register_csv).pack(side="right", padx=4)
 
         self._reg_scroll = ctk.CTkScrollableFrame(parent)
         self._reg_scroll.pack(fill="both", expand=True, pady=(2, 0))
@@ -16058,6 +16065,9 @@ class PayrollPage(BasePage):
                 ctk.CTkButton(act, text="Mark Paid", width=68, height=24, fg_color=COLORS["success"],
                               hover_color="#27ae60", font=ctk.CTkFont(size=10),
                               command=lambda x=rid: self._mark_paid(x)).pack(side="left", padx=2)
+                ctk.CTkButton(act, text="🗑", width=30, height=24, fg_color=COLORS["danger"],
+                              hover_color="#c0392b", font=ctk.CTkFont(size=10),
+                              command=lambda x=rid, n=r["name"]: self._delete_payroll(x, n)).pack(side="left", padx=2)
             total_net += r["net_pay"] or 0
 
         # Total row
@@ -16105,6 +16115,147 @@ class PayrollPage(BasePage):
     def refresh(self):
         self._refresh_employees()
         self._refresh_register()
+
+    def _delete_payroll(self, payroll_id, emp_name):
+        if not messagebox.askyesno("Delete Payroll",
+                f"Delete payroll record for '{emp_name}'?\nThis cannot be undone.", parent=self):
+            return
+        db.delete_payroll(payroll_id)
+        self._refresh_register()
+
+    def _export_register_csv(self):
+        month = _MONTH_NAMES.index(self._reg_month_var.get()) + 1
+        year  = int(self._reg_year_var.get())
+        rows  = [dict(r) for r in db.get_payroll_month(month, year)]
+        if not rows:
+            messagebox.showinfo("Export", "No payroll data for the selected month.", parent=self)
+            return
+        fname = filedialog.asksaveasfilename(
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv")],
+            initialfile=f"Payroll_{self._reg_month_var.get()}_{year}.csv",
+            parent=self,
+        )
+        if not fname:
+            return
+        with open(fname, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["Emp Code", "Name", "Department", "Working Days", "Present Days", "LOP Days",
+                        "Basic", "HRA", "DA", "Special Allow.", "Other Allow.", "Gross Earnings",
+                        "PF Employee", "ESI Employee", "Prof. Tax", "TDS", "Advance", "Other Ded.",
+                        "Total Deductions", "Net Pay", "Status", "Payment Date", "Payment Ref"])
+            for r in rows:
+                w.writerow([r["emp_code"], r["name"], r.get("department",""),
+                            r["working_days"], r["present_days"], r["lop_days"],
+                            r["basic_earned"], r["hra_earned"], r["da_earned"],
+                            r["special_allowance_earned"], r["other_allowance_earned"], r["gross_earnings"],
+                            r["pf_employee"], r["esi_employee"], r["pt_deduction"],
+                            r["tds_deduction"], r["advance_deduction"], r["other_deductions"],
+                            r["total_deductions"], r["net_pay"],
+                            r["status"], r.get("payment_date",""), r.get("payment_ref","")])
+        messagebox.showinfo("Exported", f"Payroll register saved to:\n{fname}", parent=self)
+
+    # ── Leave Management Tab ─────────────────────────────────────────────────
+
+    def _build_leave_tab(self, parent):
+        fb = ctk.CTkFrame(parent, fg_color="transparent")
+        fb.pack(fill="x", pady=(4, 6))
+        ctk.CTkLabel(fb, text="Year:", font=ctk.CTkFont(size=11)).pack(side="left", padx=(4, 2))
+        today = datetime.today()
+        years = [str(y) for y in range(today.year - 1, today.year + 2)]
+        self._leave_year_var = ctk.StringVar(value=str(today.year))
+        ctk.CTkOptionMenu(fb, variable=self._leave_year_var, values=years, width=80,
+                          command=lambda _: self._refresh_leave_tab()).pack(side="left")
+
+        self._leave_scroll = ctk.CTkScrollableFrame(parent)
+        self._leave_scroll.pack(fill="both", expand=True, pady=(2, 0))
+        self._refresh_leave_tab()
+
+    def _refresh_leave_tab(self):
+        for w in self._leave_scroll.winfo_children():
+            w.destroy()
+        year = int(self._leave_year_var.get())
+        rows = [dict(r) for r in db.get_all_leave_balances(year)]
+
+        hdrs   = ["Code", "Name", "Dept",
+                  "CL Alloc", "CL Used", "CL Bal",
+                  "PL Alloc", "PL Used", "PL Bal",
+                  "SL Alloc", "SL Used", "SL Bal", ""]
+        widths = [70, 160, 100, 70, 70, 70, 70, 70, 70, 70, 70, 70, 60]
+        hdr_row = ctk.CTkFrame(self._leave_scroll, fg_color="#1a3a5c")
+        hdr_row.pack(fill="x", pady=(0, 2))
+        for h, w in zip(hdrs, widths):
+            ctk.CTkLabel(hdr_row, text=h, font=ctk.CTkFont(size=11, weight="bold"),
+                         width=w, anchor="w").pack(side="left", padx=4, pady=4)
+
+        if not rows:
+            ctk.CTkLabel(self._leave_scroll, text="No active employees found.",
+                         text_color=COLORS["text_dim"]).pack(pady=20)
+            return
+
+        for r in rows:
+            cl_bal = r["cl_total"] - r["cl_used"]
+            pl_bal = r["pl_total"] - r["pl_used"]
+            sl_bal = r["sl_total"] - r["sl_used"]
+            row = ctk.CTkFrame(self._leave_scroll, fg_color=COLORS["card_bg"], corner_radius=4)
+            row.pack(fill="x", pady=1)
+            vals = [r["emp_code"], r["name"], r.get("department",""),
+                    f"{r['cl_total']:.0f}", f"{r['cl_used']:.0f}", f"{max(cl_bal,0):.0f}",
+                    f"{r['pl_total']:.0f}", f"{r['pl_used']:.0f}", f"{max(pl_bal,0):.0f}",
+                    f"{r['sl_total']:.0f}", f"{r['sl_used']:.0f}", f"{max(sl_bal,0):.0f}"]
+            for val, w in zip(vals, widths[:-1]):
+                ctk.CTkLabel(row, text=str(val), font=ctk.CTkFont(size=11),
+                             width=w, anchor="w").pack(side="left", padx=4, pady=5)
+            eid = r["employee_id"]
+            ctk.CTkButton(row, text="Edit", width=widths[-1]-4, height=24, fg_color="#1a5276",
+                          hover_color="#2980b9", font=ctk.CTkFont(size=10),
+                          command=lambda x=eid, y=year, d=r: self._edit_leave_dialog(x, y, d)
+                         ).pack(side="left", padx=4)
+
+    def _edit_leave_dialog(self, emp_id, year, current):
+        d = ctk.CTkToplevel(self)
+        d.title(f"Edit Leave Balance — {current['name']} ({year})")
+        d.geometry("400x380")
+        d.grab_set()
+        frm = ctk.CTkFrame(d, fg_color="transparent")
+        frm.pack(fill="both", expand=True, padx=20, pady=16)
+
+        def _lbl(text): ctk.CTkLabel(frm, text=text, font=ctk.CTkFont(size=11),
+                                      text_color=COLORS["text_dim"]).pack(anchor="w", pady=(6,0))
+        def _row_pair(label, tot_val, used_val):
+            _lbl(label)
+            rf = ctk.CTkFrame(frm, fg_color="transparent")
+            rf.pack(fill="x")
+            ctk.CTkLabel(rf, text="Allocated:", width=80, anchor="w", font=ctk.CTkFont(size=11)).pack(side="left")
+            tv = ctk.StringVar(value=str(tot_val))
+            ctk.CTkEntry(rf, textvariable=tv, width=80).pack(side="left", padx=4)
+            ctk.CTkLabel(rf, text="Used:", width=50, anchor="w", font=ctk.CTkFont(size=11)).pack(side="left")
+            uv = ctk.StringVar(value=str(used_val))
+            ctk.CTkEntry(rf, textvariable=uv, width=80).pack(side="left", padx=4)
+            return tv, uv
+
+        cl_t, cl_u = _row_pair("Casual Leave (CL)", current["cl_total"], current["cl_used"])
+        pl_t, pl_u = _row_pair("Privilege / Earned Leave (PL)", current["pl_total"], current["pl_used"])
+        sl_t, sl_u = _row_pair("Sick Leave (SL)", current["sl_total"], current["sl_used"])
+
+        def _save():
+            try:
+                db.upsert_leave_balance(emp_id, year,
+                                        float(cl_t.get()), float(cl_u.get()),
+                                        float(pl_t.get()), float(pl_u.get()),
+                                        float(sl_t.get()), float(sl_u.get()))
+            except Exception as e:
+                messagebox.showerror("Error", str(e), parent=d)
+                return
+            d.destroy()
+            self._refresh_leave_tab()
+
+        btn_row = ctk.CTkFrame(d, fg_color="transparent")
+        btn_row.pack(fill="x", padx=20, pady=8)
+        ctk.CTkButton(btn_row, text="Save", fg_color=COLORS["success"],
+                      hover_color="#27ae60", command=_save).pack(side="right", padx=4)
+        ctk.CTkButton(btn_row, text="Cancel", fg_color="#555",
+                      hover_color="#444", command=d.destroy).pack(side="right", padx=4)
 
 
 class EmployeeDialog(ctk.CTkToplevel):
@@ -16431,6 +16582,19 @@ class PayslipDialog(ctk.CTkToplevel):
         ctk.CTkFrame(scroll, height=1, fg_color="#444").pack(fill="x", pady=2)
         _row2("Total Deductions", f"₹{r['total_deductions']:,.2f}", COLORS["danger"])
 
+        # Employer contributions (informational)
+        pf_emp_er  = round(r["pf_employee"], 2)   # employer PF = same 12% of basic_earned
+        esi_er_pct = 0.0325
+        esi_emp_er = round(r["gross_earnings"] * esi_er_pct, 2) if r["esi_employee"] > 0 else 0.0
+        if pf_emp_er > 0 or esi_emp_er > 0:
+            _section("Employer Contributions (CTC)")
+            if pf_emp_er > 0:
+                _row2("PF Employer (12%)", f"₹{pf_emp_er:,.2f}", COLORS["text_dim"])
+            if esi_emp_er > 0:
+                _row2("ESI Employer (3.25%)", f"₹{esi_emp_er:,.2f}", COLORS["text_dim"])
+            ctc_total = r["gross_earnings"] + pf_emp_er + esi_emp_er
+            _row2("Total CTC", f"₹{ctc_total:,.2f}", COLORS["accent_light"])
+
         ctk.CTkFrame(scroll, height=2, fg_color=COLORS["accent_light"]).pack(fill="x", pady=6)
         fr_net = ctk.CTkFrame(scroll, fg_color=COLORS["card_bg"], corner_radius=6)
         fr_net.pack(fill="x", pady=4)
@@ -16439,8 +16603,112 @@ class PayslipDialog(ctk.CTkToplevel):
                      font=ctk.CTkFont(size=16, weight="bold"),
                      text_color=COLORS["success"]).pack(side="right", padx=12)
 
-        ctk.CTkButton(self, text="Close", fg_color="#555", hover_color="#444",
-                      command=self.destroy).pack(pady=8)
+        self._payslip_data = r
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=8)
+        ctk.CTkButton(btn_row, text="🖨 Export / Print", fg_color="#1a5276",
+                      hover_color="#2980b9", command=self._export_html).pack(side="left", padx=4)
+        ctk.CTkButton(btn_row, text="Close", fg_color="#555", hover_color="#444",
+                      command=self.destroy).pack(side="right", padx=4)
+
+    def _export_html(self):
+        r = self._payslip_data
+        mname = _MONTH_NAMES[r["month"] - 1]
+        pf_er  = round(r["pf_employee"], 2)
+        esi_er = round(r["gross_earnings"] * 0.0325, 2) if r["esi_employee"] > 0 else 0.0
+        ctc    = round(r["gross_earnings"] + pf_er + esi_er, 2)
+
+        firm = db.get_firm_settings()
+        firm_name = (dict(firm).get("firm_name") or "").strip() if firm else ""
+
+        def _er(label, val):
+            return f"<tr><td>{label}</td><td style='text-align:right'>₹{val:,.2f}</td></tr>"
+
+        html = f"""<!DOCTYPE html>
+<html><head><meta charset='UTF-8'>
+<title>Payslip {r['emp_code']} {mname} {r['year']}</title>
+<style>
+  body{{font-family:Arial,sans-serif;font-size:13px;color:#222;margin:0;padding:24px;background:#fff}}
+  h2{{text-align:center;margin:0 0 2px;font-size:20px}}
+  .subtitle{{text-align:center;color:#555;margin-bottom:16px;font-size:13px}}
+  h3{{margin:14px 0 4px;font-size:13px;border-bottom:1px solid #ccc;padding-bottom:3px;color:#1a5276}}
+  table{{width:100%;border-collapse:collapse;margin-bottom:8px}}
+  td{{padding:3px 6px}}
+  .info td:first-child{{width:40%;color:#555}}
+  .info td:last-child{{font-weight:bold}}
+  .earn td:first-child{{width:60%}}
+  .earn tr.total td{{font-weight:bold;border-top:1px solid #999;padding-top:5px}}
+  .net{{background:#1a5276;color:#fff;padding:10px 14px;margin-top:12px;
+        display:flex;justify-content:space-between;border-radius:4px}}
+  .net .label{{font-size:15px;font-weight:bold}}
+  .net .amount{{font-size:17px;font-weight:bold}}
+  @media print{{body{{padding:8px}}}}
+</style></head><body>
+<h2>{firm_name or 'Payslip'}</h2>
+<div class='subtitle'>Salary Slip for {mname} {r['year']}</div>
+
+<h3>Employee Details</h3>
+<table class='info'>
+<tr><td>Employee Code</td><td>{r['emp_code']}</td><td>Name</td><td>{r['name']}</td></tr>
+<tr><td>Designation</td><td>{r.get('designation','')}</td><td>Department</td><td>{r.get('department','')}</td></tr>
+<tr><td>PAN</td><td>{r.get('pan','')}</td><td>UAN</td><td>{r.get('uan','')}</td></tr>
+<tr><td>Bank Account</td><td colspan='3'>{r.get('bank_account','')} &nbsp; {r.get('bank_name','')}</td></tr>
+</table>
+
+<h3>Attendance</h3>
+<table class='info'>
+<tr><td>Working Days</td><td>{r['working_days']:.0f}</td>
+    <td>Days Present</td><td>{r['present_days']:.0f}</td>
+    <td>LOP Days</td><td>{r['lop_days']:.0f}</td></tr>
+</table>
+
+<table style='width:100%;margin-top:12px'><tr>
+<td style='width:50%;vertical-align:top;padding-right:12px'>
+  <h3>Earnings</h3>
+  <table class='earn'>
+  {_er('Basic', r['basic_earned'])}
+  {_er('HRA', r['hra_earned'])}
+  {_er('DA', r['da_earned'])}
+  {_er('Special Allowance', r['special_allowance_earned'])}
+  {_er('Other Allowance', r['other_allowance_earned'])}
+  <tr class='total'><td>Gross Earnings</td><td style='text-align:right'>₹{r['gross_earnings']:,.2f}</td></tr>
+  </table>
+</td>
+<td style='width:50%;vertical-align:top;padding-left:12px'>
+  <h3>Deductions</h3>
+  <table class='earn'>
+  {_er('PF (Employee 12%)', r['pf_employee'])}
+  {_er('ESI (Employee 0.75%)', r['esi_employee'])}
+  {_er('Professional Tax', r['pt_deduction'])}
+  {_er('TDS', r['tds_deduction'])}
+  {_er('Advance', r['advance_deduction'])}
+  {_er('Other Deductions', r['other_deductions'])}
+  <tr class='total'><td>Total Deductions</td><td style='text-align:right'>₹{r['total_deductions']:,.2f}</td></tr>
+  </table>
+</td></tr></table>
+
+{f"<h3>Employer Contributions (CTC)</h3><table class='earn'>{_er('PF Employer (12%)', pf_er)}{_er('ESI Employer (3.25%)', esi_er) if esi_er > 0 else ''}{_er('Total CTC', ctc)}</table>" if pf_er > 0 else ''}
+
+<div class='net'>
+  <span class='label'>NET PAY</span>
+  <span class='amount'>₹{r['net_pay']:,.2f}</span>
+</div>
+<p style='text-align:center;color:#888;font-size:11px;margin-top:16px'>
+  This is a computer-generated payslip and does not require a signature.
+</p>
+<script>window.onload=function(){{window.print()}};</script>
+</body></html>"""
+
+        try:
+            import tempfile, os as _os
+            out_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "Invoices")
+            _os.makedirs(out_dir, exist_ok=True)
+            fname = _os.path.join(out_dir, f"Payslip_{r['emp_code']}_{mname}_{r['year']}.html")
+            with open(fname, "w", encoding="utf-8") as f:
+                f.write(html)
+            webbrowser.open("file:///" + fname.replace("\\", "/"))
+        except Exception as e:
+            messagebox.showerror("Export Error", str(e), parent=self)
 
 
 class PayrollHistoryDialog(ctk.CTkToplevel):
