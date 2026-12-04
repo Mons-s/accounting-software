@@ -32,10 +32,8 @@ INDIAN_STATES = [
 GST_RATES = ["0", "5", "12", "18", "28"]
 
 # ── Theme ─────────────────────────────────────────────────────────────────────
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
 
-COLORS = {
+DARK_COLORS = {
     "bg":           "#0a0f1e",
     "sidebar":      "#0d1424",
     "sidebar_hover":"#132033",
@@ -48,23 +46,47 @@ COLORS = {
     "info":         "#0891b2",
     "text":         "#e2e8f0",
     "text_dim":     "#94a3b8",
-    "text_muted":   "#4a6080",
+    "text_muted":   "#64748b",
     "border":       "#1a2235",
 }
 
+LIGHT_COLORS = {
+    "bg":           "#f1f5f9",
+    "sidebar":      "#ffffff",
+    "sidebar_hover":"#e8f4f3",
+    "accent":       "#0d9488",
+    "accent_light": "#0f766e",
+    "card_bg":      "#ffffff",
+    "success":      "#059669",
+    "warning":      "#d97706",
+    "danger":       "#dc2626",
+    "info":         "#0891b2",
+    "text":         "#1e293b",
+    "text_dim":     "#475569",
+    "text_muted":   "#94a3b8",
+    "border":       "#e2e8f0",
+}
+
+_saved_theme = db.get_config().get("theme", "dark")
+ctk.set_appearance_mode(_saved_theme)
+ctk.set_default_color_theme("blue")
+
+COLORS: dict = dict(LIGHT_COLORS if _saved_theme == "light" else DARK_COLORS)
+
 
 def _icon_bg(hex_color: str) -> str:
-    """Return a dark-tinted background colour for icon badges."""
+    """Return a tinted background colour for icon badges, relative to current card bg."""
     try:
         h = hex_color.lstrip("#")
         r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-        br, bgg, bb = 13, 20, 36          # #0d1424 dark card bg
+        cb = COLORS["card_bg"].lstrip("#")
+        br, bgg, bb = int(cb[0:2], 16), int(cb[2:4], 16), int(cb[4:6], 16)
         nr = int(br + (r - br) * 0.18)
         ng = int(bgg + (g - bgg) * 0.18)
         nb = int(bb + (b - bb) * 0.18)
         return f"#{nr:02x}{ng:02x}{nb:02x}"
     except Exception:
-        return "#1a2235"
+        return COLORS["border"]
 
 
 class App(ctk.CTk):
@@ -125,6 +147,30 @@ class App(ctk.CTk):
 
         self.pages = {}
         self.current_page = None
+        self._current_page_name = "dashboard"
+
+    def toggle_theme(self):
+        cfg = db.get_config()
+        new_mode = "light" if cfg.get("theme", "dark") == "dark" else "dark"
+        cfg["theme"] = new_mode
+        db.save_config(cfg)
+        palette = LIGHT_COLORS if new_mode == "light" else DARK_COLORS
+        COLORS.update(palette)
+        ctk.set_appearance_mode(new_mode)
+        # Rebuild sidebar so it picks up new COLORS
+        self.sidebar.destroy()
+        self.sidebar = Sidebar(self, self._show_page)
+        self.sidebar.grid(row=0, column=0, sticky="nsw")
+        # Rebuild content frame
+        self.content_frame.destroy()
+        self.content_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.content_frame.grid(row=0, column=1, sticky="nsew", padx=0, pady=0)
+        self.content_frame.grid_rowconfigure(0, weight=1)
+        self.content_frame.grid_columnconfigure(0, weight=1)
+        # Clear page cache so pages are rebuilt with new COLORS
+        self.pages = {}
+        self.current_page = None
+        self._show_page(self._current_page_name)
 
     _STAFF_PAGES = frozenset({"dashboard", "orders", "stock", "clients",
                               "invoices", "payments", "purchase_orders",
@@ -150,6 +196,8 @@ class App(ctk.CTk):
                 return
         elif name not in self._STAFF_PAGES:
             return
+
+        self._current_page_name = name
 
         if self.current_page:
             self.current_page.grid_remove()
@@ -1161,6 +1209,19 @@ class Sidebar(ctk.CTkFrame):
         ctk.CTkLabel(nm, text=f"v2.0  ·  {role_l}",
                      font=ctk.CTkFont(size=9),
                      text_color=COLORS["text_muted"]).pack(anchor="w")
+
+        # Theme toggle button (sun = switch to light, moon = switch to dark)
+        _is_dark = ctk.get_appearance_mode() == "Dark"
+        ctk.CTkButton(
+            logo_frame, text="☀" if _is_dark else "\U0001f319",
+            width=30, height=30,
+            fg_color="transparent",
+            hover_color=COLORS["sidebar_hover"],
+            text_color=COLORS["text_muted"],
+            font=ctk.CTkFont(size=16),
+            corner_radius=6,
+            command=self.app.toggle_theme,
+        ).pack(side="right", padx=(0, 2))
 
         ctk.CTkFrame(self, fg_color=COLORS["border"], height=1,
                      corner_radius=0).pack(fill="x")
