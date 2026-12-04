@@ -742,8 +742,12 @@ def regenerate_ca_token() -> str:
     return _ca_token
 
 
-def start(port: int = PORT) -> tuple:
-    """Start the dashboard server (idempotent). Returns (port, owner_token)."""
+def start(port: int = PORT, bind_host: str = "127.0.0.1") -> tuple:
+    """Start the dashboard server (idempotent). Returns (port, owner_token).
+
+    bind_host defaults to localhost.  Pass "0.0.0.0" only when LAN access is
+    intentionally required (e.g. the Owner Dashboard QR-code flow).
+    """
     global _server, _thread, _token, _ca_token
     if _thread and _thread.is_alive():
         return port, _token
@@ -758,7 +762,7 @@ def start(port: int = PORT) -> tuple:
             db.set_ca_token(_ca_token)
     except Exception:
         _ca_token = _secrets.token_urlsafe(32)
-    _server = HTTPServer(("0.0.0.0", port), _Handler)
+    _server = HTTPServer((bind_host, port), _Handler)
     _thread = threading.Thread(target=_server.serve_forever, daemon=True, name="dashboard-http")
     _thread.start()
     return port, _token

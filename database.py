@@ -3,6 +3,7 @@ import os
 import sys
 import json
 import hashlib
+import hmac
 from datetime import datetime, timedelta
 
 import db_connection
@@ -1089,7 +1090,7 @@ def _verify_password(password: str, stored: str) -> bool:
         salt_hex, dk_hex = stored.split(":", 1)
         salt = bytes.fromhex(salt_hex)
         dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
-        return dk.hex() == dk_hex
+        return hmac.compare_digest(dk.hex(), dk_hex)
     except Exception:
         return False
 
@@ -1135,14 +1136,41 @@ def _seed_default_admin():
         pass
 
 
+_MAX_LOGIN_ATTEMPTS = 5
+_LOCKOUT_SECONDS    = 30
+_login_attempts: dict = {}  # {username_lower: [fail_count, last_fail_monotonic]}
+
+
 def authenticate_user(username: str, password: str):
-    """Return user dict on success, None on failure."""
+    """Return user dict on success, None on failure.
+
+    Locks the account for _LOCKOUT_SECONDS after _MAX_LOGIN_ATTEMPTS consecutive
+    failures (in-memory, resets on restart — sufficient for a desktop app).
+    """
+    import time as _time
+    key = username.strip().lower()
+    now = _time.monotonic()
+
+    record = _login_attempts.get(key)
+    if record:
+        fail_count, last_fail = record
+        if fail_count >= _MAX_LOGIN_ATTEMPTS and (now - last_fail) < _LOCKOUT_SECONDS:
+            return None  # still locked out
+        if (now - last_fail) >= _LOCKOUT_SECONDS:
+            _login_attempts.pop(key, None)
+
     with get_connection() as conn:
         row = conn.execute(
             "SELECT * FROM users WHERE username=? AND is_active=1", (username,)
         ).fetchone()
+
     if row and _verify_password(password, row["password_hash"]):
+        _login_attempts.pop(key, None)
         return dict(row)
+
+    # Record failure
+    rec = _login_attempts.get(key)
+    _login_attempts[key] = [(rec[0] + 1) if rec else 1, now]
     return None
 
 

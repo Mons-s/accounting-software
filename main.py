@@ -14,6 +14,7 @@ import sys
 import re
 import json
 import csv
+import html
 import webbrowser
 import database as db
 import report_export as rex
@@ -1600,7 +1601,7 @@ class DashboardPage(BasePage):
 
     def _open_owner_dashboard(self):
         import web_dashboard, webbrowser
-        port, token = web_dashboard.start()
+        port, token = web_dashboard.start(bind_host="0.0.0.0")
         ip   = web_dashboard.get_local_ip()
         url  = f"http://{ip}:{port}/?t={token}"
 
@@ -16706,9 +16707,11 @@ class PayslipDialog(ctk.CTkToplevel):
         def _er(label, val):
             return f"<tr><td>{label}</td><td style='text-align:right'>₹{val:,.2f}</td></tr>"
 
-        html = f"""<!DOCTYPE html>
+        _e = html.escape  # escape helper for string fields
+
+        html_out = f"""<!DOCTYPE html>
 <html><head><meta charset='UTF-8'>
-<title>Payslip {r['emp_code']} {mname} {r['year']}</title>
+<title>Payslip {_e(str(r['emp_code']))} {_e(mname)} {r['year']}</title>
 <style>
   body{{font-family:Arial,sans-serif;font-size:13px;color:#222;margin:0;padding:24px;background:#fff}}
   h2{{text-align:center;margin:0 0 2px;font-size:20px}}
@@ -16726,15 +16729,15 @@ class PayslipDialog(ctk.CTkToplevel):
   .net .amount{{font-size:17px;font-weight:bold}}
   @media print{{body{{padding:8px}}}}
 </style></head><body>
-<h2>{firm_name or 'Payslip'}</h2>
-<div class='subtitle'>Salary Slip for {mname} {r['year']}</div>
+<h2>{_e(firm_name) or 'Payslip'}</h2>
+<div class='subtitle'>Salary Slip for {_e(mname)} {r['year']}</div>
 
 <h3>Employee Details</h3>
 <table class='info'>
-<tr><td>Employee Code</td><td>{r['emp_code']}</td><td>Name</td><td>{r['name']}</td></tr>
-<tr><td>Designation</td><td>{r.get('designation','')}</td><td>Department</td><td>{r.get('department','')}</td></tr>
-<tr><td>PAN</td><td>{r.get('pan','')}</td><td>UAN</td><td>{r.get('uan','')}</td></tr>
-<tr><td>Bank Account</td><td colspan='3'>{r.get('bank_account','')} &nbsp; {r.get('bank_name','')}</td></tr>
+<tr><td>Employee Code</td><td>{_e(str(r['emp_code']))}</td><td>Name</td><td>{_e(str(r['name']))}</td></tr>
+<tr><td>Designation</td><td>{_e(str(r.get('designation','')))}</td><td>Department</td><td>{_e(str(r.get('department','')))}</td></tr>
+<tr><td>PAN</td><td>{_e(str(r.get('pan','')))}</td><td>UAN</td><td>{_e(str(r.get('uan','')))}</td></tr>
+<tr><td>Bank Account</td><td colspan='3'>{_e(str(r.get('bank_account','')))} &nbsp; {_e(str(r.get('bank_name','')))}</td></tr>
 </table>
 
 <h3>Attendance</h3>
@@ -16787,7 +16790,7 @@ class PayslipDialog(ctk.CTkToplevel):
             _os.makedirs(out_dir, exist_ok=True)
             fname = _os.path.join(out_dir, f"Payslip_{r['emp_code']}_{mname}_{r['year']}.html")
             with open(fname, "w", encoding="utf-8") as f:
-                f.write(html)
+                f.write(html_out)
             webbrowser.open("file:///" + fname.replace("\\", "/"))
         except Exception as e:
             messagebox.showerror("Export Error", str(e), parent=self)
