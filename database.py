@@ -6,6 +6,7 @@ import hashlib
 from datetime import datetime, timedelta
 
 import db_connection
+import credential_store
 
 # When frozen, store user data in %LOCALAPPDATA%\Bivault\ (writable by the user).
 # C:\Program Files\ is read-only for normal users even when the installer ran as admin.
@@ -992,6 +993,29 @@ def _migrate_db():
                 )
             """)
 
+        # One-time migration: encrypt any plaintext credentials left in firm_settings
+        try:
+            _cred_row = conn.execute(
+                "SELECT smtp_password, irp_client_secret, irp_password,"
+                "       ewb_password, ca_portal_token"
+                " FROM firm_settings WHERE id=1"
+            ).fetchone()
+            if _cred_row:
+                _updates = {}
+                for _col in ("smtp_password", "irp_client_secret", "irp_password",
+                             "ewb_password", "ca_portal_token"):
+                    _val = str(_cred_row[_col] or "")
+                    if _val and not _val.startswith(credential_store.ENC_PREFIX):
+                        _updates[_col] = credential_store.encrypt(_val)
+                if _updates:
+                    _set = ", ".join(f"{c}=?" for c in _updates)
+                    conn.execute(
+                        f"UPDATE firm_settings SET {_set} WHERE id=1",
+                        list(_updates.values()),
+                    )
+        except Exception:
+            pass
+
         conn.commit()
 
     _seed_ledger_accounts()
@@ -1719,9 +1743,19 @@ def mark_all_alerts_read():
 
 # ── Firm Settings ─────────────────────────────────────────────────────────────
 
+_CRED_FIELDS = ("smtp_password", "irp_client_secret", "irp_password", "ewb_password")
+
+
 def get_firm_settings():
     with get_connection() as conn:
-        return conn.execute("SELECT * FROM firm_settings WHERE id=1").fetchone()
+        row = conn.execute("SELECT * FROM firm_settings WHERE id=1").fetchone()
+    if row is None:
+        return None
+    result = dict(row)
+    for field in _CRED_FIELDS:
+        if field in result:
+            result[field] = credential_store.decrypt(str(result[field] or ""))
+    return result
 
 
 def save_firm_settings(firm_name, address, city, state, pincode, gstin,
@@ -1736,6 +1770,11 @@ def save_firm_settings(firm_name, address, city, state, pincode, gstin,
                        smtp_user="", smtp_password="", smtp_tls=1,
                        smtp_from_name=""):
     with get_connection() as conn:
+        if not getattr(conn, "is_pg", False):
+            smtp_password     = credential_store.encrypt(smtp_password)
+            irp_client_secret = credential_store.encrypt(irp_client_secret)
+            irp_password      = credential_store.encrypt(irp_password)
+            ewb_password      = credential_store.encrypt(ewb_password)
         conn.execute(
             """UPDATE firm_settings SET firm_name=?,address=?,city=?,state=?,pincode=?,
                gstin=?,phone=?,email=?,bank_name=?,bank_account=?,bank_ifsc=?,
@@ -1769,7 +1808,8 @@ def get_ca_token() -> str:
                 row = conn.execute(
                     "SELECT ca_portal_token FROM firm_settings WHERE id=1"
                 ).fetchone()
-            return str(row["ca_portal_token"] or "") if row else ""
+            raw = str(row["ca_portal_token"] or "") if row else ""
+            return credential_store.decrypt(raw)
     except Exception:
         return ""
 
@@ -1777,11 +1817,13 @@ def get_ca_token() -> str:
 def set_ca_token(token: str) -> None:
     """Persist the CA portal access token in firm_settings."""
     with get_connection() as conn:
-        if getattr(conn, "is_pg", False):
-            conn.execute("UPDATE firm_settings SET ca_portal_token=?", (token,))
+        is_pg = getattr(conn, "is_pg", False)
+        stored = credential_store.encrypt(token) if not is_pg else token
+        if is_pg:
+            conn.execute("UPDATE firm_settings SET ca_portal_token=?", (stored,))
         else:
             conn.execute(
-                "UPDATE firm_settings SET ca_portal_token=? WHERE id=1", (token,)
+                "UPDATE firm_settings SET ca_portal_token=? WHERE id=1", (stored,)
             )
         conn.commit()
 
