@@ -6,6 +6,8 @@ generate_license.py
 
 # Database
 accounting.db
+accounting_*.db
+companies.json
 *.db-journal
 *.db-wal
 *.db-shm
