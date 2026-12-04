@@ -291,6 +291,72 @@ def _seed_pg(conn):
             """)
         except Exception:
             pass
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS financial_years (
+                    id          SERIAL PRIMARY KEY,
+                    name        TEXT    NOT NULL UNIQUE,
+                    start_date  TEXT    NOT NULL,
+                    end_date    TEXT    NOT NULL,
+                    status      TEXT    NOT NULL DEFAULT 'open',
+                    is_current  INTEGER NOT NULL DEFAULT 0,
+                    closed_at   TEXT    DEFAULT NULL,
+                    created_at  TEXT    DEFAULT now()::TEXT
+                )
+            """)
+        except Exception:
+            pass
+        # E-Invoice IRN columns on invoices
+        for col, ddl in [
+            ("irn",               "TEXT DEFAULT NULL"),
+            ("ack_number",        "TEXT DEFAULT NULL"),
+            ("ack_date",          "TEXT DEFAULT NULL"),
+            ("einvoice_status",   "TEXT DEFAULT 'Not Generated'"),
+            ("signed_qr",         "TEXT DEFAULT NULL"),
+            ("ewb_number",        "TEXT DEFAULT NULL"),
+            ("ewb_date",          "TEXT DEFAULT NULL"),
+            ("ewb_valid_until",   "TEXT DEFAULT NULL"),
+            ("ewb_status",        "TEXT DEFAULT 'Not Generated'"),
+            ("ewb_vehicle_no",    "TEXT DEFAULT NULL"),
+            ("ewb_transporter_id","TEXT DEFAULT NULL"),
+        ]:
+            try:
+                conn.execute(
+                    f"ALTER TABLE invoices ADD COLUMN IF NOT EXISTS {col} {ddl}"
+                )
+            except Exception:
+                pass
+        # IRP / E-Invoice credential columns on firm_settings
+        for col, ddl in [
+            ("irp_client_id",     "TEXT DEFAULT ''"),
+            ("irp_client_secret", "TEXT DEFAULT ''"),
+            ("irp_username",      "TEXT DEFAULT ''"),
+            ("irp_password",      "TEXT DEFAULT ''"),
+            ("einvoice_sandbox",  "INTEGER DEFAULT 1"),
+            ("ewb_username",      "TEXT DEFAULT ''"),
+            ("ewb_password",      "TEXT DEFAULT ''"),
+            ("ewb_sandbox",       "INTEGER DEFAULT 1"),
+            ("upi_id",            "TEXT DEFAULT ''"),
+            ("invoice_prefix",    "TEXT DEFAULT 'INV'"),
+            ("default_due_days",  "INTEGER DEFAULT 30"),
+            ("default_gst_rate",  "REAL DEFAULT 18.0"),
+            ("fiscal_year_start", "INTEGER DEFAULT 4"),
+            ("smtp_host",         "TEXT DEFAULT 'smtp.gmail.com'"),
+            ("smtp_port",         "INTEGER DEFAULT 587"),
+            ("smtp_user",         "TEXT DEFAULT ''"),
+            ("smtp_password",     "TEXT DEFAULT ''"),
+            ("smtp_tls",          "INTEGER DEFAULT 1"),
+            ("smtp_from_name",    "TEXT DEFAULT ''"),
+            ("signature_name",    "TEXT DEFAULT ''"),
+            ("terms",             "TEXT DEFAULT ''"),
+            ("ca_portal_token",   "TEXT DEFAULT ''"),
+        ]:
+            try:
+                conn.execute(
+                    f"ALTER TABLE firm_settings ADD COLUMN IF NOT EXISTS {col} {ddl}"
+                )
+            except Exception:
+                pass
         conn.commit()
     except Exception:
         conn.rollback()
@@ -347,6 +413,7 @@ def _migrate_db():
             ("smtp_password",     "TEXT    DEFAULT ''"),
             ("smtp_tls",          "INTEGER DEFAULT 1"),
             ("smtp_from_name",    "TEXT    DEFAULT ''"),
+            ("ca_portal_token",   "TEXT    DEFAULT ''"),
         ]:
             if col not in fs_cols:
                 conn.execute(f"ALTER TABLE firm_settings ADD COLUMN {col} {ddl}")
@@ -1651,6 +1718,35 @@ def save_firm_settings(firm_name, address, city, state, pincode, gstin,
              ewb_username, ewb_password, ewb_sandbox,
              smtp_host, smtp_port, smtp_user, smtp_password, smtp_tls, smtp_from_name),
         )
+        conn.commit()
+
+
+def get_ca_token() -> str:
+    """Return the persistent CA portal access token stored in firm_settings."""
+    try:
+        with get_connection() as conn:
+            if getattr(conn, "is_pg", False):
+                row = conn.execute(
+                    "SELECT ca_portal_token FROM firm_settings LIMIT 1"
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT ca_portal_token FROM firm_settings WHERE id=1"
+                ).fetchone()
+            return str(row["ca_portal_token"] or "") if row else ""
+    except Exception:
+        return ""
+
+
+def set_ca_token(token: str) -> None:
+    """Persist the CA portal access token in firm_settings."""
+    with get_connection() as conn:
+        if getattr(conn, "is_pg", False):
+            conn.execute("UPDATE firm_settings SET ca_portal_token=?", (token,))
+        else:
+            conn.execute(
+                "UPDATE firm_settings SET ca_portal_token=? WHERE id=1", (token,)
+            )
         conn.commit()
 
 

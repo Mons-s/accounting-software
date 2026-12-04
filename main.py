@@ -484,6 +484,104 @@ class ActivationWindow(ctk.CTk):
         self.destroy()
 
 
+# ── Forgot Password Dialog ───────────────────────────────────────────────────
+
+class ForgotPasswordDialog(ctk.CTkToplevel):
+    """Reset a user's password.
+
+    Staff reset: enter target username + admin password → new password.
+    Admin reset: enter 'admin' + recovery key (first 8 chars of shop_id) → new password.
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Reset Password")
+        self.geometry("380x380")
+        self.resizable(False, False)
+        self.grab_set()
+        self.after(50, self.lift)
+        self._build()
+
+    def _build(self):
+        self.grid_columnconfigure(0, weight=1)
+        pad = {"padx": 32, "sticky": "w"}
+
+        ctk.CTkLabel(self, text="Reset Password",
+                     font=ctk.CTkFont(size=16, weight="bold")).grid(
+            row=0, column=0, pady=(24, 4), **pad)
+        ctk.CTkLabel(self, text="Staff: admin authorises the reset.\nAdmin: use your recovery key.",
+                     font=ctk.CTkFont(size=11), text_color="#888",
+                     justify="left").grid(row=1, column=0, pady=(0, 16), **pad)
+
+        ctk.CTkLabel(self, text="Username to reset", anchor="w").grid(row=2, column=0, **pad)
+        self._uname_var = ctk.StringVar()
+        self._uname_entry = ctk.CTkEntry(self, textvariable=self._uname_var, width=300)
+        self._uname_entry.grid(row=3, column=0, padx=32, pady=(2, 10))
+
+        ctk.CTkLabel(self, text="Admin password  (or support recovery key for admin reset)",
+                     anchor="w", wraplength=300, justify="left").grid(row=4, column=0, **pad)
+        self._auth_var = ctk.StringVar()
+        self._auth_entry = ctk.CTkEntry(self, textvariable=self._auth_var,
+                                        show="•", width=300)
+        self._auth_entry.grid(row=5, column=0, padx=32, pady=(2, 10))
+
+        ctk.CTkLabel(self, text="New password", anchor="w").grid(row=6, column=0, **pad)
+        self._new_var = ctk.StringVar()
+        self._new_entry = ctk.CTkEntry(self, textvariable=self._new_var,
+                                       show="•", width=300)
+        self._new_entry.grid(row=7, column=0, padx=32, pady=(2, 10))
+
+        self._err_lbl = ctk.CTkLabel(self, text="", text_color="#e74c3c",
+                                     font=ctk.CTkFont(size=11))
+        self._err_lbl.grid(row=8, column=0, pady=(0, 4))
+
+        ctk.CTkButton(self, text="Reset Password", width=300,
+                      fg_color="#e94560", hover_color="#c0392b",
+                      command=self._reset).grid(row=9, column=0, padx=32, pady=(0, 20))
+
+        self._uname_entry.focus()
+
+    def _reset(self):
+        username = self._uname_var.get().strip()
+        auth_val = self._auth_var.get()
+        new_pw   = self._new_var.get()
+
+        if not username or not auth_val or not new_pw:
+            self._err_lbl.configure(text="All fields are required.")
+            return
+        if len(new_pw) < 6:
+            self._err_lbl.configure(text="New password must be at least 6 characters.")
+            return
+
+        # Find the target user
+        users = db.get_all_users()
+        target = next((u for u in users if u["username"].lower() == username.lower()), None)
+        if not target:
+            self._err_lbl.configure(text="Username not found.")
+            return
+
+        if username.lower() == "admin":
+            # Admin reset: verify full shop_id UUID as recovery key
+            cfg = db.get_config()
+            recovery_key = cfg.get("shop_id", "").strip()
+            if not recovery_key or auth_val.strip() != recovery_key:
+                self._err_lbl.configure(
+                    text="Wrong recovery key.\nContact your Bivault support representative.")
+                return
+        else:
+            # Staff reset: verify admin password
+            admin_user = db.authenticate_user("admin", auth_val)
+            if not admin_user:
+                self._err_lbl.configure(text="Admin password is incorrect.")
+                return
+
+        db.change_password(target["id"], new_pw)
+        messagebox.showinfo("Password Reset",
+                            f"Password for '{target['username']}' has been reset successfully.",
+                            parent=self)
+        self.destroy()
+
+
 # ── Login Window ─────────────────────────────────────────────────────────────
 
 class LoginWindow(ctk.CTk):
@@ -492,7 +590,7 @@ class LoginWindow(ctk.CTk):
         db.initialize_db()
         db.seed_demo_data()
         self.title("Bivault — Login")
-        self.geometry("420x480")
+        self.geometry("420x650")
         self.resizable(False, False)
         self._build()
 
@@ -553,23 +651,48 @@ class LoginWindow(ctk.CTk):
         )
         self._err_label.grid(row=6, column=0, pady=(0, 8))
 
-        ctk.CTkButton(
+        self._login_btn = ctk.CTkButton(
             card, text="Sign In",
             font=ctk.CTkFont(size=14, weight="bold"),
             height=42, width=300,
             fg_color="#e94560", hover_color="#c0392b",
             command=self._login,
-        ).grid(row=7, column=0, padx=32, pady=(0, 24))
+        )
+        self._login_btn.grid(row=7, column=0, padx=32, pady=(0, 16))
 
         self._pass_entry.bind("<Return>", lambda e: self._login())
         self._user_entry.bind("<Return>", lambda e: self._pass_entry.focus())
         self.after(100, self._user_entry.focus)
 
+        # Tab from password field → focus Sign In button
+        def _tab_to_login(e):
+            try:
+                self._login_btn._canvas.focus_set()
+            except Exception:
+                self._login_btn.focus_set()
+            return "break"
+        self._pass_entry.bind("<Tab>", _tab_to_login)
+        try:
+            self._login_btn._canvas.bind("<Return>", lambda e: self._login())
+            self._login_btn._canvas.bind("<space>", lambda e: self._login())
+        except Exception:
+            self._login_btn.bind("<Return>", lambda e: self._login())
+            self._login_btn.bind("<space>", lambda e: self._login())
+
         ctk.CTkLabel(
             card, text="Default: admin / admin123",
             font=ctk.CTkFont(size=10),
             text_color="#555",
-        ).grid(row=8, column=0, pady=(0, 16))
+        ).grid(row=8, column=0, pady=(0, 4))
+
+        fp_lbl = ctk.CTkLabel(
+            card, text="Forgot password?",
+            font=ctk.CTkFont(size=11, underline=True),
+            text_color="#5dade2",
+            cursor="hand2",
+        )
+        fp_lbl.grid(row=9, column=0, pady=(0, 16))
+        fp_lbl.bind("<Button-1>", lambda e: ForgotPasswordDialog(self))
 
     def _login(self):
         username = self._user_var.get().strip()
@@ -1316,6 +1439,15 @@ class DashboardPage(BasePage):
             command=self._open_owner_dashboard,
         ).pack(side="left", padx=6, pady=10)
 
+        ctk.CTkButton(
+            qa_frame, text="📊 CA Portal", width=118, height=30,
+            fg_color="#1a3a2a", hover_color="#245034",
+            text_color="#6ee7b7",
+            font=ctk.CTkFont(size=11),
+            corner_radius=6,
+            command=self._open_ca_portal,
+        ).pack(side="left", padx=6, pady=10)
+
         # ── Lower panels ─────────────────────────────────────────────────────
         lower = ctk.CTkFrame(self, fg_color="transparent")
         lower.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -1334,34 +1466,157 @@ class DashboardPage(BasePage):
 
         win = ctk.CTkToplevel(self)
         win.title("Owner Dashboard")
-        win.geometry("360x220")
         win.resizable(False, False)
         win.grab_set()
+        win.after(50, win.lift)
 
-        ctk.CTkLabel(win, text="📱 Owner Dashboard",
-                     font=ctk.CTkFont(size=16, weight="bold"),
-                     text_color="#2dd4bf").pack(pady=(22, 6))
-        ctk.CTkLabel(win, text="Open on any browser on the same Wi-Fi:",
-                     font=ctk.CTkFont(size=11), text_color="#94a3b8").pack()
-        ctk.CTkLabel(win, text=url,
+        ctk.CTkLabel(win, text="📱  Owner Dashboard — Mobile Access",
                      font=ctk.CTkFont(size=14, weight="bold"),
-                     text_color="#7dd3fc").pack(pady=(10, 4))
-        ctk.CTkLabel(win, text="Auto-refreshes every 30 seconds",
+                     text_color="#2dd4bf").pack(pady=(18, 4))
+        ctk.CTkLabel(win, text="Scan the QR code or open this URL on any\ndevice on the same Wi-Fi:",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8",
+                     justify="center").pack()
+
+        # Try to show a QR code image
+        qr_shown = False
+        try:
+            import io as _io
+            import qrcode as _qrc
+            from PIL import Image as _PILImage
+            _qr = _qrc.QRCode(version=None, error_correction=_qrc.constants.ERROR_CORRECT_M,
+                               box_size=5, border=2)
+            _qr.add_data(url)
+            _qr.make(fit=True)
+            _img = _qr.make_image(fill_color="black", back_color="white")
+            _buf = _io.BytesIO()
+            _img.save(_buf, format="PNG")
+            _buf.seek(0)
+            _pil = _PILImage.open(_buf)
+            _ctk_img = ctk.CTkImage(light_image=_pil, dark_image=_pil, size=(180, 180))
+            ctk.CTkLabel(win, image=_ctk_img, text="").pack(pady=(10, 4))
+            qr_shown = True
+        except Exception:
+            pass
+
+        url_lbl = ctk.CTkLabel(win, text=url,
+                               font=ctk.CTkFont(size=12, weight="bold"),
+                               text_color="#7dd3fc", wraplength=320, justify="center")
+        url_lbl.pack(pady=(4 if qr_shown else 10, 2), padx=16)
+        ctk.CTkLabel(win, text="Auto-refreshes every 30 seconds  ·  Read-only view",
                      font=ctk.CTkFont(size=10), text_color="#64748b").pack()
 
         def _copy():
             win.clipboard_clear(); win.clipboard_append(url)
+            url_lbl.configure(text="✓ Copied!")
+            win.after(1500, lambda: url_lbl.configure(text=url))
         def _open():
             webbrowser.open(url)
 
         btn_row = ctk.CTkFrame(win, fg_color="transparent")
-        btn_row.pack(pady=16)
-        ctk.CTkButton(btn_row, text="📋 Copy URL", width=120, height=32,
+        btn_row.pack(pady=14)
+        ctk.CTkButton(btn_row, text="📋  Copy URL", width=130, height=34,
                       fg_color="#1e3a5f", hover_color="#2a4f80",
                       text_color="#7dd3fc", command=_copy).pack(side="left", padx=6)
-        ctk.CTkButton(btn_row, text="🌐 Open Browser", width=130, height=32,
+        ctk.CTkButton(btn_row, text="🌐  Open Here", width=130, height=34,
                       fg_color="#0d9488", hover_color="#0a7a70",
                       command=_open).pack(side="left", padx=6)
+
+        win.update_idletasks()
+        win.geometry(f"360x{win.winfo_reqheight() + 20}")
+
+    def _open_ca_portal(self):
+        import web_dashboard, webbrowser
+        port, _ = web_dashboard.start()
+        ca_tok  = web_dashboard.get_ca_token()
+        if not ca_tok:
+            ca_tok = web_dashboard.regenerate_ca_token()
+        ip  = web_dashboard.get_local_ip()
+        url = f"http://{ip}:{port}/ca?t={ca_tok}"
+
+        win = ctk.CTkToplevel(self)
+        win.title("CA / Accountant Portal")
+        win.resizable(False, False)
+        win.grab_set()
+        win.after(50, win.lift)
+
+        ctk.CTkLabel(win, text="📊  CA / Accountant Portal",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#6ee7b7").pack(pady=(18, 4))
+        ctk.CTkLabel(win,
+                     text="Share this URL or QR code with your CA.\n"
+                          "The link persists even after restarting the app.",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8",
+                     justify="center").pack()
+
+        # QR code
+        qr_shown = False
+        try:
+            import io as _io, qrcode as _qrc
+            from PIL import Image as _PILImage
+            _qr = _qrc.QRCode(version=None,
+                               error_correction=_qrc.constants.ERROR_CORRECT_M,
+                               box_size=5, border=2)
+            _qr.add_data(url)
+            _qr.make(fit=True)
+            _img = _qr.make_image(fill_color="black", back_color="white")
+            _buf = _io.BytesIO()
+            _img.save(_buf, format="PNG")
+            _buf.seek(0)
+            _pil = _PILImage.open(_buf)
+            _ctk_img = ctk.CTkImage(light_image=_pil, dark_image=_pil, size=(180, 180))
+            ctk.CTkLabel(win, image=_ctk_img, text="").pack(pady=(10, 4))
+            qr_shown = True
+        except Exception:
+            pass
+
+        url_lbl = ctk.CTkLabel(win, text=url,
+                               font=ctk.CTkFont(size=10, weight="bold"),
+                               text_color="#6ee7b7", wraplength=320, justify="center")
+        url_lbl.pack(pady=(4 if qr_shown else 10, 2), padx=16)
+        ctk.CTkLabel(win, text="Token persists — bookmark the URL in your CA's browser",
+                     font=ctk.CTkFont(size=10), text_color="#64748b").pack()
+
+        # mutable container so nested closures can update url
+        _state = {"tok": ca_tok, "url": url}
+
+        def _copy():
+            win.clipboard_clear()
+            win.clipboard_append(_state["url"])
+            url_lbl.configure(text="✓ Copied!")
+            win.after(1500, lambda: url_lbl.configure(text=_state["url"]))
+
+        def _regen():
+            new_tok = web_dashboard.regenerate_ca_token()
+            _state["tok"] = new_tok
+            _state["url"] = f"http://{ip}:{port}/ca?t={new_tok}"
+            url_lbl.configure(text=_state["url"])
+
+        def _open():
+            webbrowser.open(_state["url"])
+
+        btn_row = ctk.CTkFrame(win, fg_color="transparent")
+        btn_row.pack(pady=(10, 4))
+        ctk.CTkButton(btn_row, text="📋  Copy URL", width=118, height=32,
+                      fg_color="#1e3a5f", hover_color="#2a4f80",
+                      text_color="#7dd3fc", command=_copy).pack(side="left", padx=4)
+        ctk.CTkButton(btn_row, text="🌐  Open Here", width=118, height=32,
+                      fg_color="#0d9488", hover_color="#0a7a70",
+                      command=_open).pack(side="left", padx=4)
+
+        btn_row2 = ctk.CTkFrame(win, fg_color="transparent")
+        btn_row2.pack(pady=(0, 4))
+        ctk.CTkButton(btn_row2, text="🔄  Regenerate Token", width=160, height=28,
+                      fg_color="#374151", hover_color="#4b5563",
+                      text_color="#94a3b8", font=ctk.CTkFont(size=10),
+                      command=_regen).pack(padx=4)
+
+        ctk.CTkLabel(win,
+                     text="For remote access: port-forward 8765 on your router or use ngrok.",
+                     font=ctk.CTkFont(size=9), text_color="#374151",
+                     wraplength=320, justify="center").pack(pady=(2, 10))
+
+        win.update_idletasks()
+        win.geometry(f"360x{win.winfo_reqheight() + 20}")
 
     def _recent_invoices_panel(self, parent):
         f = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=12)
@@ -5299,13 +5554,12 @@ class EInvoiceDialog(ctk.CTkToplevel):
 
             db.update_invoice_irn(self.invoice_id, irn, ack_no, ack_dt,
                                   signed_qr=signed_qr, status="Generated")
-            self._status_lbl.configure(
-                text=f"✓ IRN Generated Successfully!\nIRN: {irn[:40]}…",
-                text_color="#2ecc71"
-            )
-            # Refresh parent
+            # Refresh parent list first
             if hasattr(self.master, "refresh"):
                 self.master.refresh()
+            # Reopen dialog with updated data
+            self.after(80, lambda: EInvoiceDialog(self.master, self.app, self.invoice_id))
+            self.destroy()
         except Exception as e:
             self._status_lbl.configure(text=f"✗ Error: {e}", text_color="#e74c3c")
 
@@ -5334,21 +5588,57 @@ class EInvoiceDialog(ctk.CTkToplevel):
         irn = self._inv.get("irn", "")
         if not irn:
             return
-        if not messagebox.askyesno("Cancel IRN",
-                                   f"Cancel IRN:\n{irn}\n\nThis cannot be undone. Proceed?"):
+
+        # Pick cancellation reason
+        _REASONS = {
+            "Duplicate":           1,
+            "Data Entry Mistake":  2,
+            "Order Cancelled":     3,
+            "Other":               4,
+        }
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Cancel IRN — Select Reason")
+        dlg.geometry("360x280")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        dlg.after(50, dlg.lift)
+        reason_var = ctk.StringVar(value="Data Entry Mistake")
+        ctk.CTkLabel(dlg, text="Select cancellation reason:",
+                     font=ctk.CTkFont(size=12, weight="bold")).pack(padx=16, pady=(16, 8))
+        for label in _REASONS:
+            ctk.CTkRadioButton(dlg, text=label, variable=reason_var, value=label
+                               ).pack(anchor="w", padx=24, pady=3)
+        confirmed = [False]
+
+        def _ok():
+            confirmed[0] = True
+            dlg.destroy()
+
+        btn_row = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_row.pack(pady=16, padx=16, fill="x")
+        ctk.CTkButton(btn_row, text="Cancel IRN", fg_color="#7f1f1f", hover_color="#c0392b",
+                      command=_ok).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(btn_row, text="Go Back", fg_color="#2c3e50", hover_color="#34495e",
+                      command=dlg.destroy).pack(side="right")
+        self.wait_window(dlg)
+        if not confirmed[0]:
             return
+
+        reason_label = reason_var.get()
+        reason_code  = _REASONS.get(reason_label, 2)
         self._status_lbl.configure(text="Cancelling IRN…", text_color="#f39c12")
         self.update()
         try:
             irp = self._build_irp_client()
-            irp.cancel_irn(irn, reason_code=2, remark="Data entry mistake")
+            irp.cancel_irn(irn, reason_code=reason_code, remark=reason_label)
             db.update_invoice_irn(self.invoice_id, irn,
                                   self._inv.get("ack_number", ""),
                                   self._inv.get("ack_date", ""),
                                   status="Cancelled")
-            self._status_lbl.configure(text="✓ IRN Cancelled.", text_color="#e74c3c")
             if hasattr(self.master, "refresh"):
                 self.master.refresh()
+            self.after(80, lambda: EInvoiceDialog(self.master, self.app, self.invoice_id))
+            self.destroy()
         except Exception as e:
             self._status_lbl.configure(text=f"✗ Error: {e}", text_color="#e74c3c")
 
@@ -16507,7 +16797,7 @@ class DailyClosingPage(BasePage):
         ctk.CTkEntry(ctrl, textvariable=self._date_var, width=120,
                      height=32).pack(side="left", padx=(6, 10))
         ctk.CTkButton(ctrl, text="Refresh", width=90, height=32,
-                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
                       command=self.refresh).pack(side="left")
 
         # KPI tiles row
@@ -16515,12 +16805,12 @@ class DailyClosingPage(BasePage):
         self._kpi_frame.pack(fill="x", padx=24, pady=(16, 0))
 
         # Payment breakdown table
-        self._tbl_frame = ctk.CTkFrame(self, fg_color=COLORS["card"],
+        self._tbl_frame = ctk.CTkFrame(self, fg_color=COLORS["card_bg"],
                                         corner_radius=10)
         self._tbl_frame.pack(fill="x", padx=24, pady=(14, 0))
 
         # Top items table
-        self._items_frame = ctk.CTkFrame(self, fg_color=COLORS["card"],
+        self._items_frame = ctk.CTkFrame(self, fg_color=COLORS["card_bg"],
                                           corner_radius=10)
         self._items_frame.pack(fill="x", padx=24, pady=(14, 0))
 
@@ -16541,7 +16831,7 @@ class DailyClosingPage(BasePage):
         for w in self._kpi_frame.winfo_children():
             w.destroy()
         tiles = [
-            ("Invoices",    str(d["invoice_count"]),  COLORS["primary"]),
+            ("Invoices",    str(d["invoice_count"]),  COLORS["accent"]),
             ("Total Sales", f"₹{d['total_sales']:,.0f}", "#0d9488"),
             ("Cash",        f"₹{d['cash']:,.0f}",       "#16a34a"),
             ("Bank / UPI",  f"₹{d['bank'] + d['upi']:,.0f}", "#7c3aed"),
@@ -16550,7 +16840,7 @@ class DailyClosingPage(BasePage):
             ("Net Cash",    f"₹{d['net_cash']:,.0f}",  "#0ea5e9"),
         ]
         for label, value, color in tiles:
-            card = ctk.CTkFrame(self._kpi_frame, fg_color=COLORS["card"],
+            card = ctk.CTkFrame(self._kpi_frame, fg_color=COLORS["card_bg"],
                                 corner_radius=10)
             card.pack(side="left", padx=(0, 10), pady=4, fill="y")
             ctk.CTkLabel(card, text=value, font=ctk.CTkFont(size=18, weight="bold"),
@@ -16655,11 +16945,11 @@ class BranchDialog(ctk.CTkToplevel):
         btn_row = ctk.CTkFrame(self, fg_color="transparent")
         btn_row.pack(fill="x", padx=24, pady=(8, 16))
         ctk.CTkButton(btn_row, text="Cancel", width=100, height=32,
-                      fg_color=COLORS["card"], hover_color=COLORS["hover"],
+                      fg_color=COLORS["sidebar"], hover_color=COLORS["sidebar_hover"],
                       text_color=COLORS["text"],
                       command=self.destroy).pack(side="left")
         ctk.CTkButton(btn_row, text="Save", height=32,
-                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
                       command=self._save).pack(side="left", fill="x",
                                                expand=True, padx=(8, 0))
 
@@ -16692,7 +16982,7 @@ class BranchesPage(BasePage):
                      font=ctk.CTkFont(size=20, weight="bold"),
                      text_color=COLORS["text"]).pack(side="left")
         ctk.CTkButton(hdr, text="+ Add Branch", width=120, height=32,
-                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
                       command=self._add_branch).pack(side="right")
 
         cols = ["Name", "Code", "Address", "Phone", "Manager", ""]
@@ -16725,7 +17015,7 @@ class BranchesPage(BasePage):
             self._add_row(b)
 
     def _add_row(self, b):
-        row = ctk.CTkFrame(self._scroll, fg_color=COLORS["card"],
+        row = ctk.CTkFrame(self._scroll, fg_color=COLORS["card_bg"],
                            corner_radius=6)
         row.pack(fill="x", pady=3)
         vals = [b.get("name", ""), b.get("code", ""),
@@ -16737,7 +17027,7 @@ class BranchesPage(BasePage):
         btn_f = ctk.CTkFrame(row, fg_color="transparent")
         btn_f.pack(side="left", padx=4)
         ctk.CTkButton(btn_f, text="Edit", width=52, height=26,
-                      fg_color=COLORS["primary"], hover_color=COLORS["primary_hover"],
+                      fg_color=COLORS["accent"], hover_color="#0a7a70",
                       command=lambda br=b: self._edit_branch(br)).pack(side="left", padx=2)
         ctk.CTkButton(btn_f, text="Del", width=42, height=26,
                       fg_color=COLORS["danger"], hover_color="#b91c1c",
@@ -16975,9 +17265,12 @@ class FinancialYearPage(BasePage):
         ctk.CTkLabel(ctrl, text="Financial Year:", text_color=COLORS["text_muted"],
                      font=ctk.CTkFont(size=12)).pack(side="left", padx=(12, 4))
         self._ob_fy_var = ctk.StringVar(value="")
-        self._ob_fy_menu = ctk.CTkOptionMenu(ctrl, variable=self._ob_fy_var, values=["—"],
-                                              width=200, command=self._load_ob)
-        self._ob_fy_menu.pack(side="left", padx=4)
+        import tkinter.ttk as _ttk2
+        self._ob_fy_combo = _ttk2.Combobox(ctrl, textvariable=self._ob_fy_var,
+                                            values=["—"], width=28, state="readonly")
+        self._ob_fy_combo.pack(side="left", padx=4, pady=6)
+        self._ob_fy_combo.bind("<<ComboboxSelected>>",
+                               lambda e: self._load_ob(self._ob_fy_var.get()))
         ctk.CTkButton(ctrl, text="Post Opening Balances", width=180,
                       fg_color=COLORS["accent"], hover_color="#0a7a70",
                       command=self._post_ob).pack(side="right", padx=12, pady=8)
@@ -17019,7 +17312,7 @@ class FinancialYearPage(BasePage):
         labels = [f"{fy['name']} ({fy['start_date']})" for fy in fys]
         self._ob_fy_data = fys
         if labels:
-            self._ob_fy_menu.configure(values=labels)
+            self._ob_fy_combo["values"] = labels
             if not self._ob_fy_var.get() or self._ob_fy_var.get() == "—":
                 # default to current year if exists
                 curr = db.get_current_financial_year()
@@ -17030,7 +17323,7 @@ class FinancialYearPage(BasePage):
                     self._ob_fy_var.set(labels[0])
             self._load_ob(self._ob_fy_var.get())
         else:
-            self._ob_fy_menu.configure(values=["—"])
+            self._ob_fy_combo["values"] = ["—"]
             self._ob_fy_var.set("—")
 
     def _selected_ob_fy(self):
