@@ -242,6 +242,8 @@ class App(ctk.CTk):
 
     def logout(self):
         self.destroy()
+        if not _open_company_selector_if_needed():
+            return
         win = LoginWindow()
         win.mainloop()
 
@@ -583,6 +585,133 @@ class ForgotPasswordDialog(ctk.CTkToplevel):
 
 
 # ── Login Window ─────────────────────────────────────────────────────────────
+
+def _open_company_selector_if_needed() -> bool:
+    """Show the company selector when multiple companies exist. Returns False if the user cancelled."""
+    try:
+        import companies as _co
+        if len(_co.list_companies()) > 1:
+            sel = CompanySelectorWindow()
+            sel.mainloop()
+            if not sel._selected:
+                return False
+            _co.apply_active()
+    except Exception:
+        pass
+    return True
+
+
+class CompanySelectorWindow(ctk.CTk):
+    """Company picker shown at startup and after logout when multiple companies are registered."""
+
+    def __init__(self):
+        super().__init__()
+        self._selected = False
+        self.title("Bivault — Select Company")
+        self.geometry("480x540")
+        self.resizable(False, False)
+        self._build()
+
+    def _build(self):
+        import companies as _co
+        self.configure(fg_color=COLORS["bg"])
+        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        # Header
+        hdr = ctk.CTkFrame(self, fg_color=COLORS["sidebar"], corner_radius=0, height=60)
+        hdr.grid(row=0, column=0, sticky="ew")
+        hdr.grid_propagate(False)
+        hdr.grid_columnconfigure(1, weight=1)
+        mark = ctk.CTkFrame(hdr, width=36, height=36, corner_radius=9, fg_color=COLORS["accent"])
+        mark.grid(row=0, column=0, padx=20, pady=12)
+        mark.grid_propagate(False)
+        ctk.CTkLabel(mark, text="BV", font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color="#fff").place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(hdr, text="Bivault", font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color=COLORS["text"]).grid(row=0, column=1, sticky="w")
+
+        # Subtitle
+        sub = ctk.CTkFrame(self, fg_color="transparent")
+        sub.grid(row=1, column=0, pady=(24, 8))
+        ctk.CTkLabel(sub, text="Select Company",
+                     font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color=COLORS["text"]).pack()
+        ctk.CTkLabel(sub, text="Choose which company to open",
+                     font=ctk.CTkFont(size=11),
+                     text_color=COLORS["text_dim"]).pack()
+
+        # Scrollable company list
+        self._list_frame = ctk.CTkScrollableFrame(self, fg_color="transparent", height=300)
+        self._list_frame.grid(row=2, column=0, sticky="ew", padx=24)
+        self._list_frame.grid_columnconfigure(0, weight=1)
+        self._sel_var = ctk.StringVar(value=_co.get_active_id())
+        self._populate_list()
+
+        # Bottom buttons
+        btns = ctk.CTkFrame(self, fg_color=COLORS["sidebar"], corner_radius=0)
+        btns.grid(row=3, column=0, sticky="ew")
+        btns.grid_columnconfigure(0, weight=1)
+        btns.grid_columnconfigure(1, weight=1)
+        ctk.CTkButton(btns, text="+ New Company",
+                      fg_color="transparent", border_width=1,
+                      border_color=COLORS["border"], text_color=COLORS["text_dim"],
+                      height=38, font=ctk.CTkFont(size=11),
+                      command=self._new_company).grid(row=0, column=0, padx=(16, 6), pady=12, sticky="ew")
+        ctk.CTkButton(btns, text="Open  →",
+                      fg_color=COLORS["accent"], hover_color="#0f766e",
+                      height=38, font=ctk.CTkFont(size=11, weight="bold"),
+                      command=self._open).grid(row=0, column=1, padx=(6, 16), pady=12, sticky="ew")
+
+    def _populate_list(self):
+        import companies as _co
+        for w in self._list_frame.winfo_children():
+            w.destroy()
+        for c in _co.list_companies():
+            is_active = (c["id"] == _co.get_active_id())
+            card = ctk.CTkFrame(
+                self._list_frame,
+                fg_color="#0d2318" if is_active else COLORS["card_bg"],
+                border_width=2 if is_active else 1,
+                border_color=COLORS["accent"] if is_active else COLORS["border"],
+                corner_radius=8,
+            )
+            card.grid(sticky="ew", pady=4)
+            card.grid_columnconfigure(1, weight=1)
+            ctk.CTkRadioButton(card, text="", variable=self._sel_var, value=c["id"],
+                               fg_color=COLORS["accent"], border_color=COLORS["border"],
+                               width=20).grid(row=0, column=0, padx=(14, 10), pady=14)
+            info = ctk.CTkFrame(card, fg_color="transparent")
+            info.grid(row=0, column=1, sticky="w", pady=14)
+            ctk.CTkLabel(info, text=c["name"],
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=COLORS["text"]).pack(anchor="w")
+            detail = "✓ Active" if is_active else f"Created {c.get('created', '')}"
+            ctk.CTkLabel(info, text=detail, font=ctk.CTkFont(size=9),
+                         text_color=COLORS["accent_light"] if is_active else COLORS["text_muted"]
+                         ).pack(anchor="w")
+            for w in [card, info]:
+                w.bind("<Button-1>", lambda _e, cid=c["id"]: self._sel_var.set(cid))
+
+    def _new_company(self):
+        import companies as _co
+        dlg = ctk.CTkInputDialog(text="Enter a name for the new company:", title="New Company")
+        name = dlg.get_input()
+        if name and name.strip():
+            c = _co.add_company(name.strip())
+            self._sel_var.set(c["id"])
+            self._populate_list()
+
+    def _open(self):
+        import companies as _co
+        cid = self._sel_var.get()
+        if not cid:
+            return
+        _co.set_active_company(cid)
+        _co.apply_active()
+        self._selected = True
+        self.destroy()
+
 
 class LoginWindow(ctk.CTk):
     def __init__(self):
@@ -1017,6 +1146,15 @@ class Sidebar(ctk.CTkFrame):
         ctk.CTkLabel(nm, text="Bivault",
                      font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=COLORS["text"]).pack(anchor="w")
+        try:
+            import companies as _co_m
+            _co_a = _co_m.get_active_company()
+            _co_n = _co_a["name"][:20] if _co_a else ""
+        except Exception:
+            _co_n = ""
+        if _co_n:
+            ctk.CTkLabel(nm, text=_co_n, font=ctk.CTkFont(size=9),
+                         text_color=COLORS["accent_light"]).pack(anchor="w")
         ctk.CTkLabel(nm, text=f"v2.0  ·  {role_l}",
                      font=ctk.CTkFont(size=9),
                      text_color=COLORS["text_muted"]).pack(anchor="w")
@@ -6366,6 +6504,8 @@ class SettingsPage(BasePage):
         if is_admin:
             t5 = tabs.add("👥  Users")
             self._build_users_tab(t5)
+            t_co = tabs.add("🏢  Companies")
+            self._build_companies_tab(t_co)
 
         # ── Tab 1: Firm ───────────────────────────────────────────────────────
         sc1 = ctk.CTkScrollableFrame(t1, fg_color="transparent")
@@ -7053,6 +7193,135 @@ class SettingsPage(BasePage):
         if messagebox.askyesno("Delete User", "Are you sure you want to delete this user?"):
             db.delete_user(user_id)
             self._reload_users_table()
+
+    # ── Companies tab ─────────────────────────────────────────────────────────
+
+    def _build_companies_tab(self, parent):
+        import companies as _co
+        import db_connection as _dbc
+
+        sc = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        sc.pack(fill="both", expand=True)
+
+        if _dbc.is_cloud():
+            msg = ctk.CTkFrame(sc, fg_color="#16213e", corner_radius=8)
+            msg.pack(fill="x", pady=12)
+            ctk.CTkLabel(msg, text="🌐  Cloud Mode",
+                         font=ctk.CTkFont(size=13, weight="bold"),
+                         text_color="#3498db").pack(padx=16, pady=(12, 2), anchor="w")
+            ctk.CTkLabel(msg,
+                         text="You are connected to Supabase Cloud.\n"
+                              "Company isolation in cloud mode is managed by shop_id.\n"
+                              "Contact your administrator to provision additional companies.",
+                         font=ctk.CTkFont(size=11), text_color="#95a5a6",
+                         justify="left").pack(padx=16, pady=(2, 12), anchor="w")
+            return
+
+        hdr_row = ctk.CTkFrame(sc, fg_color="transparent")
+        hdr_row.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(hdr_row, text="Companies",
+                     font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=COLORS["text"]).pack(side="left")
+        ctk.CTkButton(hdr_row, text="+ Add Company", width=130, height=30,
+                      fg_color=COLORS["accent"], hover_color="#0f766e",
+                      font=ctk.CTkFont(size=11),
+                      command=lambda: self._add_company_dialog(parent)).pack(side="right")
+
+        companies = _co.list_companies()
+        active_id = _co.get_active_id()
+
+        for c in companies:
+            is_active = (c["id"] == active_id)
+            row = ctk.CTkFrame(sc, fg_color="#16213e",
+                               border_width=2 if is_active else 0,
+                               border_color=COLORS["accent"], corner_radius=8)
+            row.pack(fill="x", pady=4)
+            row.columnconfigure(1, weight=1)
+
+            status_color = COLORS["accent"] if is_active else COLORS["text_muted"]
+            ctk.CTkLabel(row, text="●", text_color=status_color,
+                         font=ctk.CTkFont(size=14)).grid(row=0, column=0, padx=(14, 8), pady=12)
+
+            info = ctk.CTkFrame(row, fg_color="transparent")
+            info.grid(row=0, column=1, sticky="w", pady=12)
+            ctk.CTkLabel(info, text=c["name"],
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=COLORS["text"]).pack(anchor="w")
+            db_short = os.path.basename(c.get("db_path", ""))
+            badge = "✓ Active" if is_active else f"Created {c.get('created', '')}"
+            ctk.CTkLabel(info, text=f"{db_short}  ·  {badge}",
+                         font=ctk.CTkFont(size=9),
+                         text_color=COLORS["accent_light"] if is_active else COLORS["text_muted"]
+                         ).pack(anchor="w")
+
+            btns = ctk.CTkFrame(row, fg_color="transparent")
+            btns.grid(row=0, column=2, padx=12, pady=8)
+
+            if not is_active:
+                ctk.CTkButton(btns, text="Switch", width=70, height=28,
+                              fg_color=COLORS["accent"], hover_color="#0f766e",
+                              font=ctk.CTkFont(size=11),
+                              command=lambda cid=c["id"], cn=c["name"]: self._switch_company(cid, cn)
+                              ).pack(side="left", padx=(0, 4))
+
+            ctk.CTkButton(btns, text="Rename", width=70, height=28,
+                          fg_color=COLORS["card_bg"], border_width=1,
+                          border_color=COLORS["border"], text_color=COLORS["text_dim"],
+                          font=ctk.CTkFont(size=11),
+                          command=lambda cid=c["id"], cn=c["name"]: self._rename_company_dialog(cid, cn, parent)
+                          ).pack(side="left", padx=(0, 4))
+
+            if not is_active and len(companies) > 1:
+                ctk.CTkButton(btns, text="Delete", width=70, height=28,
+                              fg_color="#2a1515", border_width=1,
+                              border_color=COLORS["danger"], text_color=COLORS["danger"],
+                              font=ctk.CTkFont(size=11),
+                              command=lambda cid=c["id"], cn=c["name"]: self._delete_company(cid, cn, parent)
+                              ).pack(side="left")
+
+    def _add_company_dialog(self, tab_parent):
+        import companies as _co
+        dlg = ctk.CTkInputDialog(text="Enter a name for the new company:", title="New Company")
+        name = dlg.get_input()
+        if name and name.strip():
+            _co.add_company(name.strip())
+            for w in tab_parent.winfo_children():
+                w.destroy()
+            self._build_companies_tab(tab_parent)
+
+    def _rename_company_dialog(self, company_id, current_name, tab_parent):
+        import companies as _co
+        dlg = ctk.CTkInputDialog(text=f"New name for '{current_name}':", title="Rename Company")
+        name = dlg.get_input()
+        if name and name.strip():
+            _co.rename_company(company_id, name.strip())
+            for w in tab_parent.winfo_children():
+                w.destroy()
+            self._build_companies_tab(tab_parent)
+
+    def _delete_company(self, company_id, name, tab_parent):
+        if not messagebox.askyesno(
+                "Delete Company",
+                f"Remove '{name}' from the registry?\n\n"
+                "The database file is NOT deleted (you can recover it manually).\n\n"
+                "Are you sure?"):
+            return
+        import companies as _co
+        _co.remove_company(company_id)
+        for w in tab_parent.winfo_children():
+            w.destroy()
+        self._build_companies_tab(tab_parent)
+
+    def _switch_company(self, company_id, name):
+        if not messagebox.askyesno(
+                "Switch Company",
+                f"Switch to '{name}'?\n\nYou will be signed out and need to sign in again."):
+            return
+        import companies as _co
+        _co.set_active_company(company_id)
+        _co.apply_active()
+        db.initialize_db()
+        self.app.logout()
 
 
 # ── Expenses Page ─────────────────────────────────────────────────────────────
@@ -18489,6 +18758,8 @@ class CashierApp(ctk.CTk):
     def _quit_to_login(self):
         """Destroy the POS and return to the login screen."""
         super().destroy()
+        if not _open_company_selector_if_needed():
+            return
         win = LoginWindow()
         win.mainloop()
 
@@ -18609,6 +18880,16 @@ if __name__ == "__main__":
             f"Download the latest installer from:\n{url}",
         )
         root.destroy()
+
+    import companies as _co
+    _co.apply_active()
+    _all_co = _co.list_companies()
+    if len(_all_co) > 1:
+        _co_sel = CompanySelectorWindow()
+        _co_sel.mainloop()
+        if not _co_sel._selected:
+            sys.exit(0)
+        _co.apply_active()
 
     login = LoginWindow()
     login.after(10_000, lambda: _au.check_in_background(_on_update_found))

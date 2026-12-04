@@ -4481,7 +4481,7 @@ def auto_backup(keep=7):
     folder = get_backup_folder()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     dest = os.path.join(folder, f"accounting_backup_{stamp}.db")
-    shutil.copy2(DB_PATH, dest)
+    shutil.copy2(db_connection.DB_PATH, dest)
     # Prune: keep newest `keep` files
     backups = sorted(
         [f for f in os.listdir(folder) if f.startswith("accounting_backup_") and f.endswith(".db")],

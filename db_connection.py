@@ -32,6 +32,19 @@ else:
 
 DB_PATH = os.path.join(_app_dir, "accounting.db")
 
+
+def set_sqlite_path(path: str) -> None:
+    """Switch the SQLite database file (called by companies.apply_active() on company switch)."""
+    global DB_PATH
+    DB_PATH = path
+    # Keep database.DB_PATH in sync when already imported
+    try:
+        import database as _db
+        _db.DB_PATH = path
+    except Exception:
+        pass
+
+
 _pg_url: Optional[str] = None
 _shop_id: Optional[str] = None
 _cloud_ok: Optional[bool] = None   # None = untested
