@@ -1764,6 +1764,140 @@ class BasePage(ctk.CTkFrame):
         return f
 
 
+# ── Invoice Format Dialog ─────────────────────────────────────────────────────
+
+class InvoiceFormatDialog(ctk.CTkToplevel):
+    """Configure the visual format of PDF invoices (colours, tagline, sections)."""
+
+    _ACCENT_PRESETS = [
+        ("#e94560", "Red"),
+        ("#0d9488", "Teal"),
+        ("#7c3aed", "Purple"),
+        ("#0284c7", "Blue"),
+        ("#16a34a", "Green"),
+        ("#ea580c", "Orange"),
+    ]
+    _DARK_PRESETS = [
+        ("#0f3460", "Navy"),
+        ("#1f2937", "Charcoal"),
+        ("#14532d", "Forest"),
+        ("#1e1b4b", "Indigo"),
+    ]
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.title("Invoice Format Settings")
+        self.resizable(False, False)
+        self.grab_set()
+        self.after(50, self.lift)
+
+        cfg = self._load()
+        self._accent_var  = ctk.StringVar(value=cfg.get("accent_color", "#e94560"))
+        self._dark_var    = ctk.StringVar(value=cfg.get("dark_color",   "#0f3460"))
+        self._tagline_var = ctk.StringVar(value=cfg.get("tagline", ""))
+        self._show_bank   = ctk.BooleanVar(value=bool(cfg.get("show_bank",    True)))
+        self._show_upi    = ctk.BooleanVar(value=bool(cfg.get("show_upi_qr",  True)))
+
+        self._build_ui()
+        self.update_idletasks()
+        self.geometry(f"440x{self.winfo_reqheight() + 10}")
+
+    @staticmethod
+    def _load():
+        try:
+            import json as _j
+            with open("config.json", encoding="utf-8") as f:
+                return _j.load(f).get("invoice_format", {})
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _save(cfg: dict):
+        import json as _j
+        try:
+            with open("config.json", encoding="utf-8") as f:
+                data = _j.load(f)
+        except Exception:
+            data = {}
+        data["invoice_format"] = cfg
+        with open("config.json", "w", encoding="utf-8") as f:
+            _j.dump(data, f, indent=2, ensure_ascii=False)
+
+    def _build_ui(self):
+        ctk.CTkLabel(self, text="🎨  Invoice Format Settings",
+                     font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color="#c4b5fd").pack(pady=(18, 4))
+        ctk.CTkLabel(self, text="These settings apply to all PDF invoices you generate.",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8").pack()
+
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent", width=400, height=360)
+        body.pack(fill="both", expand=True, padx=24, pady=8)
+
+        def _section(label, hint=""):
+            ctk.CTkLabel(body, text=label,
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color="#e2e8f0").pack(anchor="w", pady=(12, 2))
+            if hint:
+                ctk.CTkLabel(body, text=hint,
+                             font=ctk.CTkFont(size=10), text_color="#94a3b8").pack(anchor="w")
+
+        def _color_row(presets, var):
+            fr = ctk.CTkFrame(body, fg_color="transparent")
+            fr.pack(anchor="w", pady=4)
+            for hex_val, lbl in presets:
+                is_sel = var.get().lower() == hex_val.lower()
+                ctk.CTkButton(
+                    fr, text="", width=28, height=28,
+                    fg_color=hex_val, hover_color=hex_val, corner_radius=14,
+                    border_width=3 if is_sel else 0, border_color="#ffffff",
+                    command=lambda v=hex_val: var.set(v),
+                ).pack(side="left", padx=3)
+            ctk.CTkEntry(body, textvariable=var,
+                         placeholder_text=presets[0][0],
+                         width=100, height=28,
+                         font=ctk.CTkFont(size=11)).pack(anchor="w", pady=(4, 0))
+
+        _section("Accent Colour", "TAX INVOICE heading, decorative lines and grand-total box.")
+        _color_row(self._ACCENT_PRESETS, self._accent_var)
+
+        _section("Header Colour", "Table header backgrounds and firm-name text colour.")
+        _color_row(self._DARK_PRESETS, self._dark_var)
+
+        _section("Custom Tagline (optional)", "Printed below firm address on the invoice.")
+        ctk.CTkEntry(body, textvariable=self._tagline_var,
+                     placeholder_text="e.g. \"Quality you can trust\"",
+                     width=390, height=30,
+                     font=ctk.CTkFont(size=11)).pack(anchor="w", pady=(4, 0))
+
+        _section("Sections to Include")
+        ctk.CTkCheckBox(body, text="Show Bank Details section",
+                        variable=self._show_bank,
+                        font=ctk.CTkFont(size=11)).pack(anchor="w", pady=2)
+        ctk.CTkCheckBox(body, text="Show UPI QR Code",
+                        variable=self._show_upi,
+                        font=ctk.CTkFont(size=11)).pack(anchor="w", pady=2)
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(pady=(6, 16))
+        ctk.CTkButton(btn_row, text="Cancel", width=100, height=34,
+                      fg_color="#374151", hover_color="#4b5563",
+                      command=self.destroy).pack(side="left", padx=8)
+        ctk.CTkButton(btn_row, text="💾  Save Format", width=140, height=34,
+                      fg_color="#7c3aed", hover_color="#6d28d9",
+                      command=self._do_save).pack(side="left", padx=8)
+
+    def _do_save(self):
+        self._save({
+            "accent_color": self._accent_var.get().strip() or "#e94560",
+            "dark_color":   self._dark_var.get().strip()   or "#0f3460",
+            "tagline":      self._tagline_var.get().strip(),
+            "show_bank":    bool(self._show_bank.get()),
+            "show_upi_qr":  bool(self._show_upi.get()),
+        })
+        self.destroy()
+
+
 # ── Dashboard Page ────────────────────────────────────────────────────────────
 
 class DashboardPage(BasePage):
@@ -1814,6 +1948,8 @@ class DashboardPage(BasePage):
             c = self._card(ops_outer, title, val, color, icon)
             c.grid(row=0, column=i, padx=6, pady=4, sticky="ew")
 
+        role = (self.app.current_user or {}).get("role", "staff")
+
         # ── Quick Actions bar ─────────────────────────────────────────────────
         qa_frame = ctk.CTkFrame(self, fg_color=COLORS["card_bg"], corner_radius=10,
                                border_width=1, border_color=COLORS["border"])
@@ -1821,38 +1957,50 @@ class DashboardPage(BasePage):
         ctk.CTkLabel(qa_frame, text="Quick Actions",
                      font=ctk.CTkFont(size=11, weight="bold"),
                      text_color=COLORS["text_muted"]).pack(side="left", padx=16, pady=12)
-        for label, page in [
-            ("+ New Invoice",    "invoices"),
-            ("+ Record Expense", "expenses"),
-            ("  Reports",        "reports"),
-            ("  Add Client",     "clients"),
-        ]:
+
+        def _qa_btn(label, page, fg=None, tc="#fff"):
             ctk.CTkButton(
                 qa_frame, text=label, width=130, height=30,
-                fg_color=COLORS["accent"], hover_color="#0a7c72",
-                text_color="#fff",
-                font=ctk.CTkFont(size=11),
-                corner_radius=6,
+                fg_color=fg or COLORS["accent"], hover_color="#0a7c72",
+                text_color=tc, font=ctk.CTkFont(size=11), corner_radius=6,
                 command=lambda p=page: self.app._show_page(p),
             ).pack(side="left", padx=6, pady=10)
 
-        ctk.CTkButton(
-            qa_frame, text="📱 Owner Dashboard", width=148, height=30,
-            fg_color="#1e3a5f", hover_color="#2a4f80",
-            text_color="#7dd3fc",
-            font=ctk.CTkFont(size=11),
-            corner_radius=6,
-            command=self._open_owner_dashboard,
-        ).pack(side="left", padx=6, pady=10)
-
-        ctk.CTkButton(
-            qa_frame, text="📊 CA Portal", width=118, height=30,
-            fg_color="#1a3a2a", hover_color="#245034",
-            text_color="#6ee7b7",
-            font=ctk.CTkFont(size=11),
-            corner_radius=6,
-            command=self._open_ca_portal,
-        ).pack(side="left", padx=6, pady=10)
+        if role == "admin":
+            _qa_btn("+ New Invoice",    "invoices")
+            _qa_btn("+ Record Expense", "expenses")
+            _qa_btn("  Reports",        "reports")
+            _qa_btn("  Add Client",     "clients")
+            ctk.CTkButton(
+                qa_frame, text="📱 Owner Dashboard", width=148, height=30,
+                fg_color="#1e3a5f", hover_color="#2a4f80",
+                text_color="#7dd3fc", font=ctk.CTkFont(size=11), corner_radius=6,
+                command=self._open_owner_dashboard,
+            ).pack(side="left", padx=6, pady=10)
+            ctk.CTkButton(
+                qa_frame, text="🎨 Invoice Format", width=138, height=30,
+                fg_color="#2d1b4e", hover_color="#3d2a6e",
+                text_color="#c4b5fd", font=ctk.CTkFont(size=11), corner_radius=6,
+                command=lambda: InvoiceFormatDialog(self, self.app),
+            ).pack(side="left", padx=6, pady=10)
+        elif role == "accountant":
+            _qa_btn("📒 Journals",     "journals")
+            _qa_btn("📊 GST Returns",  "gst_returns")
+            _qa_btn("📈 Reports",      "reports")
+            _qa_btn("💳 Payments",     "payments")
+            _qa_btn("📄 Invoices",     "invoices")
+            ctk.CTkButton(
+                qa_frame, text="📊 CA Portal", width=118, height=30,
+                fg_color="#1a3a2a", hover_color="#245034",
+                text_color="#6ee7b7", font=ctk.CTkFont(size=11), corner_radius=6,
+                command=self._open_ca_portal,
+            ).pack(side="left", padx=6, pady=10)
+        else:  # staff / stock_manager
+            _qa_btn("📦 Products",         "stock")
+            _qa_btn("🛒 Purchase Orders",  "purchase_orders")
+            _qa_btn("🔔 Stock Alerts",     "alerts")
+            _qa_btn("📋 Orders",           "orders")
+            _qa_btn("💰 New Invoice",      "invoices")
 
         # ── Lower panels ─────────────────────────────────────────────────────
         lower = ctk.CTkFrame(self, fg_color="transparent")
@@ -1861,8 +2009,15 @@ class DashboardPage(BasePage):
         lower.columnconfigure(1, weight=1)
         lower.rowconfigure(0, weight=1)
 
-        self._recent_invoices_panel(lower).grid(row=0, column=0, padx=(0, 8), sticky="nsew")
-        self._overdue_panel(lower).grid(row=0, column=1, padx=(8, 0), sticky="nsew")
+        if role == "accountant":
+            self._gst_summary_panel(lower).grid(row=0, column=0, padx=(0, 8), sticky="nsew")
+            self._journal_panel(lower).grid(row=0, column=1, padx=(8, 0), sticky="nsew")
+        elif role != "admin":
+            self._low_stock_panel(lower).grid(row=0, column=0, padx=(0, 8), sticky="nsew")
+            self._top_products_panel(lower).grid(row=0, column=1, padx=(8, 0), sticky="nsew")
+        else:
+            self._recent_invoices_panel(lower).grid(row=0, column=0, padx=(0, 8), sticky="nsew")
+            self._overdue_panel(lower).grid(row=0, column=1, padx=(8, 0), sticky="nsew")
 
     def _open_owner_dashboard(self):
         import web_dashboard, webbrowser
@@ -2114,6 +2269,170 @@ class DashboardPage(BasePage):
     def _set_inv_filter(self, status):
         self._inv_filter = status
         self.refresh()
+
+    # ── Role-specific lower panels ────────────────────────────────────────────
+
+    def _gst_summary_panel(self, parent):
+        today      = datetime.now().date()
+        m_start    = today.replace(day=1).strftime("%Y-%m-%d")
+        m_end      = today.strftime("%Y-%m-%d")
+        gst        = db.get_gst_summary(m_start, m_end)
+
+        f = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=12)
+        ctk.CTkLabel(f, text="📊  GST Summary — This Month",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#6ee7b7").pack(padx=16, pady=(14, 4), anchor="w")
+        ctk.CTkLabel(f, text=f"{today.strftime('%B %Y')}  •  {gst['invoice_count']} invoices",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8").pack(padx=16, pady=(0, 8), anchor="w")
+
+        for lbl, amt, clr in [
+            ("Taxable Value",  gst["taxable_value"],  "#ecf0f1"),
+            ("CGST Collected", gst["cgst"],           "#6ee7b7"),
+            ("SGST Collected", gst["sgst"],           "#6ee7b7"),
+            ("IGST Collected", gst["igst"],           "#7dd3fc"),
+            ("Total Tax",      gst["total_tax"],       "#fbbf24"),
+            ("Grand Total",    gst["grand_total"],     "#f9fafb"),
+        ]:
+            row = ctk.CTkFrame(f, fg_color="#0f3460", corner_radius=8)
+            row.pack(fill="x", padx=12, pady=2)
+            ctk.CTkLabel(row, text=lbl, font=ctk.CTkFont(size=11),
+                         text_color="#94a3b8").pack(side="left", padx=12, pady=7)
+            ctk.CTkLabel(row, text=f"₹ {amt:,.2f}",
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color=clr).pack(side="right", padx=12)
+
+        if gst["rate_rows"]:
+            ctk.CTkLabel(f, text="Rate-wise Breakdown",
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#94a3b8").pack(padx=16, pady=(10, 4), anchor="w")
+            for rr in gst["rate_rows"]:
+                row = ctk.CTkFrame(f, fg_color="#1a2a3a", corner_radius=6)
+                row.pack(fill="x", padx=12, pady=1)
+                ctk.CTkLabel(row, text=f"GST {rr['gst_rate']:.0f}%",
+                             font=ctk.CTkFont(size=10), text_color="#7dd3fc").pack(side="left", padx=10, pady=5)
+                ctk.CTkLabel(row, text=f"Tax: ₹{rr['total_tax']:,.2f}",
+                             font=ctk.CTkFont(size=10), text_color="#6ee7b7").pack(side="right", padx=10)
+
+        # Filing date reminder
+        nm = today.month % 12 + 1
+        ny = today.year + (1 if today.month == 12 else 0)
+        filing_date = today.replace(year=ny, month=nm, day=20)
+        days_left   = (filing_date - today).days
+        fc = "#ef4444" if days_left <= 5 else "#f59e0b" if days_left <= 10 else "#6ee7b7"
+        ctk.CTkLabel(f, text=f"📅  GSTR-3B due: {filing_date.strftime('%d %b')}  ({days_left} days)",
+                     font=ctk.CTkFont(size=11), text_color=fc).pack(padx=16, pady=(10, 12), anchor="w")
+        return f
+
+    def _journal_panel(self, parent):
+        entries = db.get_all_journal_entries(limit=12)
+        f = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=12)
+        ctk.CTkLabel(f, text="📒  Recent Journal Entries",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#a78bfa").pack(padx=16, pady=(14, 4), anchor="w")
+        if not entries:
+            ctk.CTkLabel(f, text="No journal entries yet.",
+                         text_color="#94a3b8").pack(padx=16, pady=20)
+        else:
+            scroll = ctk.CTkScrollableFrame(f, fg_color="transparent")
+            scroll.pack(fill="both", expand=True, padx=8, pady=(4, 4))
+            for jnl in entries:
+                row = ctk.CTkFrame(scroll, fg_color="#0f3460", corner_radius=8)
+                row.pack(fill="x", pady=2)
+                ctk.CTkLabel(row, text=jnl["entry_date"],
+                             font=ctk.CTkFont(size=10), text_color="#94a3b8",
+                             width=74).pack(side="left", padx=10, pady=6)
+                narr = (jnl["narration"] or "—")[:38]
+                ctk.CTkLabel(row, text=narr,
+                             font=ctk.CTkFont(size=11), text_color="#ecf0f1").pack(side="left", padx=4)
+                ctk.CTkLabel(row, text=f"₹{jnl['total_dr']:,.0f}",
+                             font=ctk.CTkFont(size=11, weight="bold"),
+                             text_color="#6ee7b7").pack(side="right", padx=10)
+            ctk.CTkButton(f, text="→ View All Journals", height=28,
+                          fg_color="#1e2a4a", hover_color="#2a3a6a",
+                          text_color="#a78bfa", font=ctk.CTkFont(size=11),
+                          command=lambda: self.app._show_page("journals"),
+                          ).pack(padx=12, pady=(4, 10), fill="x")
+        return f
+
+    def _low_stock_panel(self, parent):
+        low = db.get_low_stock_products()
+        f   = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=12)
+        ctk.CTkLabel(f, text="⚠  Low Stock Alerts",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#f39c12").pack(padx=16, pady=(14, 4), anchor="w")
+        if not low:
+            ctk.CTkLabel(f, text="✅  All stock levels healthy",
+                         text_color="#2ecc71").pack(padx=16, pady=20)
+        else:
+            ctk.CTkLabel(f, text=f"{len(low)} product(s) need restocking",
+                         font=ctk.CTkFont(size=11), text_color="#f59e0b").pack(padx=16, pady=(0, 6), anchor="w")
+            scroll = ctk.CTkScrollableFrame(f, fg_color="transparent")
+            scroll.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+            for p in low:
+                row = ctk.CTkFrame(scroll, fg_color="#2c1810", corner_radius=8, cursor="hand2")
+                row.pack(fill="x", pady=3)
+                ctk.CTkLabel(row, text=p["name"],
+                             font=ctk.CTkFont(size=11, weight="bold"),
+                             text_color="#ecf0f1").pack(side="left", padx=12, pady=8)
+                thr = max(p["low_stock_threshold"], 1)
+                pct = int(p["stock_quantity"] / thr * 100)
+                ctk.CTkLabel(row,
+                             text=f"{p['stock_quantity']}/{p['low_stock_threshold']} {p['unit']}  ({pct}%)",
+                             text_color="#f39c12",
+                             font=ctk.CTkFont(size=11)).pack(side="right", padx=12)
+                def _go_s(e=None, pid=p["id"]): self.app._show_page("stock")
+                row.bind("<Button-1>", _go_s)
+                for ch in row.winfo_children():
+                    ch.bind("<Button-1>", _go_s)
+            ctk.CTkButton(f, text="→ Manage Stock", height=28,
+                          fg_color="#1e2a0a", hover_color="#2a3a0a",
+                          text_color="#a3e635", font=ctk.CTkFont(size=11),
+                          command=lambda: self.app._show_page("stock"),
+                          ).pack(padx=12, pady=(4, 8), fill="x")
+        return f
+
+    def _top_products_panel(self, parent):
+        today    = datetime.now().date()
+        m_start  = today.replace(day=1).strftime("%Y-%m-%d")
+        m_end    = today.strftime("%Y-%m-%d")
+        movement = db.get_item_movement(m_start, m_end)
+        top      = movement["sold"][:8]
+        val      = db.get_stock_valuation()
+
+        f = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=12)
+        ctk.CTkLabel(f, text="🚀  Top Products This Month",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#38bdf8").pack(padx=16, pady=(14, 4), anchor="w")
+        ctk.CTkLabel(f, text=f"{today.strftime('%B %Y')}  •  {movement['total_items']} item(s) sold",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8").pack(padx=16, pady=(0, 6), anchor="w")
+
+        if not top:
+            ctk.CTkLabel(f, text="No sales recorded this month.",
+                         text_color="#94a3b8").pack(padx=16, pady=20)
+        else:
+            scroll = ctk.CTkScrollableFrame(f, fg_color="transparent")
+            scroll.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+            for i, item in enumerate(top, 1):
+                row = ctk.CTkFrame(scroll, fg_color="#0f3460", corner_radius=8)
+                row.pack(fill="x", pady=2)
+                bc = "#10b981" if item.get("badge") == "fast" else "#94a3b8"
+                ctk.CTkLabel(row, text=f"#{i}", width=24,
+                             font=ctk.CTkFont(size=10, weight="bold"),
+                             text_color=bc).pack(side="left", padx=8, pady=6)
+                ctk.CTkLabel(row, text=item["name"][:32],
+                             font=ctk.CTkFont(size=11), text_color="#ecf0f1").pack(side="left", padx=4)
+                ctk.CTkLabel(row,
+                             text=f"Qty: {item['qty_sold']:g}  •  ₹{item['revenue']:,.0f}",
+                             font=ctk.CTkFont(size=10), text_color="#38bdf8").pack(side="right", padx=10)
+
+        ctk.CTkLabel(f,
+                     text=f"📦  Stock value at cost: ₹{val['total_cost_value']:,.0f}  "
+                          f"|  At sale price: ₹{val['total_sale_value']:,.0f}",
+                     font=ctk.CTkFont(size=11, weight="bold"),
+                     text_color="#fbbf24").pack(padx=16, pady=(6, 10), anchor="w")
+        return f
+
+    # ── Standard lower panels ─────────────────────────────────────────────────
 
     def _overdue_panel(self, parent):
         f = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=12)
@@ -2864,7 +3183,8 @@ class StockPage(BasePage):
         ctk.CTkButton(toolbar, text="📤 Export", width=84, height=30,
                       fg_color="#16213e", hover_color="#0f3460",
                       font=ctk.CTkFont(size=11),
-                      command=self._export_excel).pack(side="right", padx=3)
+                      command=lambda a=is_admin: self._export_excel(a)
+                      ).pack(side="right", padx=3)
 
         # Table
         tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
@@ -2945,7 +3265,7 @@ class StockPage(BasePage):
     def _adjust_stock_dialog(self):
         AdjustStockDialog(self, self.app)
 
-    def _export_excel(self):
+    def _export_excel(self, is_admin=False):
         import report_export as rex
         products = [dict(p) for p in db.get_all_products()]
         if not products:
@@ -2960,6 +3280,10 @@ class StockPage(BasePage):
             return
         try:
             firm = dict(db.get_firm_settings()) if db.get_firm_settings() else {}
+            # Non-admin export: strip cost_price (purchasing cost is sensitive)
+            if not is_admin:
+                for p in products:
+                    p["cost_price"] = None
             rex.export_product_catalog_excel(products, firm, fp)
             messagebox.showinfo("Done", f"Product catalogue saved:\n{fp}")
         except Exception as e:

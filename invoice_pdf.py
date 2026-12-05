@@ -119,14 +119,38 @@ def _tbl_style(cmds):
     ] + cmds)
 
 
-def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
+def load_invoice_format() -> dict:
+    """Return invoice format config from config.json (empty dict if missing/broken)."""
+    try:
+        import json as _j
+        cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+        with open(cfg_path, encoding="utf-8") as f:
+            return _j.load(f).get("invoice_format", {})
+    except Exception:
+        return {}
+
+
+def generate_invoice_pdf(invoice, items, firm, output_path: str,
+                         format_cfg: dict | None = None) -> str:
     """
-    invoice: sqlite3.Row or dict-like
-    items:   list of sqlite3.Row or dict-like
-    firm:    sqlite3.Row or dict-like
+    invoice:    sqlite3.Row or dict-like
+    items:      list of sqlite3.Row or dict-like
+    firm:       sqlite3.Row or dict-like
     output_path: full path for the PDF file
+    format_cfg: optional dict overriding invoice_format from config.json
     Returns output_path.
     """
+    cfg        = format_cfg if format_cfg is not None else load_invoice_format()
+    _accent    = colors.HexColor(cfg.get("accent_color") or "#e94560")
+    _dark      = colors.HexColor(cfg.get("dark_color")   or "#0f3460")
+    _tagline   = (cfg.get("tagline") or "").strip()
+    _show_bank = bool(cfg.get("show_bank", True))
+    _show_upi  = bool(cfg.get("show_upi_qr", True))
+
+    # Local style overrides that depend on runtime colours
+    _S_TITLE_DYN = _style("title_dyn", fontSize=13, fontName="Helvetica-Bold",
+                          textColor=_accent, alignment=TA_CENTER, leading=16)
+
     supply_type = invoice["supply_type"]  # 'intra' or 'inter'
     is_intra = supply_type == "intra"
 
@@ -154,9 +178,13 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
         ("GSTIN: " + firm["gstin"]) if firm["gstin"] else "",
     ]))
     story.append(_p(contact_line, S_FIRM_SUB))
-    story.append(HRFlowable(width=W, thickness=2, color=C_DARK, spaceAfter=4))
-    story.append(_p("TAX INVOICE", S_TITLE))
-    story.append(HRFlowable(width=W, thickness=1, color=C_ACCENT, spaceAfter=6))
+    if _tagline:
+        story.append(_p(_tagline, _style("tagline_dyn", fontSize=9,
+                                         textColor=colors.HexColor("#555"),
+                                         alignment=TA_CENTER, leading=12)))
+    story.append(HRFlowable(width=W, thickness=2, color=_dark, spaceAfter=4))
+    story.append(_p("TAX INVOICE", _S_TITLE_DYN))
+    story.append(HRFlowable(width=W, thickness=1, color=_accent, spaceAfter=6))
 
     # ── Invoice meta + Bill To ────────────────────────────────────────────────
     meta_col = W * 0.42
@@ -255,7 +283,7 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
     item_tbl.setStyle(_tbl_style([
         ("BACKGROUND", (0, 0), (-1, 0), C_DARK),
         ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#ccc")),
-        ("LINEBELOW", (0, 0), (-1, 0), 1, C_ACCENT),
+        ("LINEBELOW", (0, 0), (-1, 0), 1, _accent),
         ("ALIGN", (0, 1), (0, -1), "CENTER"),
     ] + banded))
     story.append(item_tbl)
@@ -332,12 +360,12 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
             ("BACKGROUND", (0, 0),         (-1, 0),         C_MID),
             ("BACKGROUND", (0, _n_hsn-1),  (-1, _n_hsn-1),  C_LIGHT),
             ("GRID",        (0, 0),         (-1, -1),         0.3, colors.HexColor("#ccc")),
-            ("LINEBELOW",   (0, 0),         (-1, 0),          1, C_ACCENT),
-            ("LINEABOVE",   (0, _n_hsn-1),  (-1, _n_hsn-1),   0.5, C_DARK),
+            ("LINEBELOW",   (0, 0),         (-1, 0),          1, _accent),
+            ("LINEABOVE",   (0, _n_hsn-1),  (-1, _n_hsn-1),   0.5, _dark),
             ("FONTNAME",    (0, _n_hsn-1),  (-1, _n_hsn-1),   "Helvetica-Bold"),
         ]))
         story.append(_p("HSN / SAC Tax Summary",
-                        _style("hsn_ttl", fontSize=8, fontName="Helvetica-Bold", textColor=C_DARK)))
+                        _style("hsn_ttl", fontSize=8, fontName="Helvetica-Bold", textColor=_dark)))
         story.append(Spacer(1, 2))
         story.append(_hsn_tbl)
         story.append(Spacer(1, 6))
@@ -369,8 +397,8 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
         colWidths=[summary_col_w * 0.55, summary_col_w * 0.45],
     )
     grand_tbl.setStyle(_tbl_style([
-        ("BACKGROUND", (0, 0), (-1, -1), C_DARK),
-        ("BOX", (0, 0), (-1, -1), 1, C_ACCENT),
+        ("BACKGROUND", (0, 0), (-1, -1), _dark),
+        ("BOX", (0, 0), (-1, -1), 1, _accent),
     ]))
 
     right_stack = Table([[summary_tbl], [grand_tbl]],
@@ -423,15 +451,16 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
 
     # ── Bank details + Signature ──────────────────────────────────────────────
     bank_rows = []
-    if firm["bank_name"]:
-        bank_rows.append([_p("Bank Details:", S_BOLD), _p("")])
-        bank_rows.append([_p("Bank Name:", S_LABEL), _p(firm["bank_name"], S_VALUE)])
-    if firm["bank_account"]:
-        bank_rows.append([_p("Account No.:", S_LABEL), _p(firm["bank_account"], S_VALUE)])
-    if firm["bank_ifsc"]:
-        bank_rows.append([_p("IFSC Code:", S_LABEL), _p(firm["bank_ifsc"], S_VALUE)])
-    if firm["bank_branch"]:
-        bank_rows.append([_p("Branch:", S_LABEL), _p(firm["bank_branch"], S_VALUE)])
+    if _show_bank:
+        if firm["bank_name"]:
+            bank_rows.append([_p("Bank Details:", S_BOLD), _p("")])
+            bank_rows.append([_p("Bank Name:", S_LABEL), _p(firm["bank_name"], S_VALUE)])
+        if firm["bank_account"]:
+            bank_rows.append([_p("Account No.:", S_LABEL), _p(firm["bank_account"], S_VALUE)])
+        if firm["bank_ifsc"]:
+            bank_rows.append([_p("IFSC Code:", S_LABEL), _p(firm["bank_ifsc"], S_VALUE)])
+        if firm["bank_branch"]:
+            bank_rows.append([_p("Branch:", S_LABEL), _p(firm["bank_branch"], S_VALUE)])
 
     bank_tbl = Table(bank_rows or [[_p("")]], colWidths=[W * 0.25, W * 0.35])
     bank_tbl.setStyle(_tbl_style([
@@ -467,7 +496,7 @@ def generate_invoice_pdf(invoice, items, firm, output_path: str) -> str:
 
     # ── UPI QR Code ──────────────────────────────────────────────────────────
     upi_id = (firm.get("upi_id") or "").strip()
-    if upi_id:
+    if upi_id and _show_upi:
         try:
             import qrcode as _qrc
             upi_url = (
