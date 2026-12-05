@@ -73,6 +73,51 @@ ctk.set_default_color_theme("blue")
 
 COLORS: dict = dict(LIGHT_COLORS if _saved_theme == "light" else DARK_COLORS)
 
+# ── Business profile definitions ──────────────────────────────────────────────
+
+BUSINESS_TYPES: dict = {
+    "general_retail": {
+        "label":       "General Retail",
+        "icon":        "🛍",
+        "description": "Supermarkets, grocery, textile and other shops",
+        "modules":     ["pos", "inventory", "accounts", "reports"],
+    },
+    "pharmacy": {
+        "label":       "Medical / Pharmacy",
+        "icon":        "⚕",
+        "description": "Medical stores and pharmacies",
+        "modules":     ["pos", "inventory", "accounts", "reports", "pharmacy"],
+    },
+    "hardware": {
+        "label":       "Hardware & Electrical",
+        "icon":        "🔧",
+        "description": "Hardware, electrical and building materials",
+        "modules":     ["pos", "inventory", "accounts", "reports", "hardware"],
+    },
+    "wholesale": {
+        "label":       "Wholesale / Distribution",
+        "icon":        "📦",
+        "description": "Distributors and wholesale businesses",
+        "modules":     ["inventory", "accounts", "reports", "wholesale"],
+    },
+    "other": {
+        "label":       "Other Business",
+        "icon":        "🏢",
+        "description": "Other trading and service businesses",
+        "modules":     ["pos", "inventory", "accounts", "reports"],
+    },
+}
+
+MODULE_LABELS: dict = {
+    "pos":       "Point of Sale (POS)",
+    "inventory": "Inventory Management",
+    "accounts":  "Accounting & Finance",
+    "reports":   "Reports & Analytics",
+    "pharmacy":  "Pharmacy — Batch & Expiry Tracking",
+    "hardware":  "Hardware — Unit Conversions",
+    "wholesale": "Wholesale — Distribution Tools",
+}
+
 
 def _icon_bg(hex_color: str) -> str:
     """Return a tinted background colour for icon badges, relative to current card bg."""
@@ -534,6 +579,163 @@ class ActivationWindow(ctk.CTk):
         _ac.set_pg_credentials(data["pg_url"], str(data["shop_id"]))
 
         self._activated = True
+        self.destroy()
+
+
+# ── Business Setup Window ─────────────────────────────────────────────────────
+
+class BusinessSetupWindow(ctk.CTk):
+    """Shown on first run after activation to pick the business profile."""
+
+    def __init__(self):
+        super().__init__()
+        self.title("Bivault — Business Setup")
+        self.geometry("560x700")
+        self.resizable(False, False)
+        self._selected = ""
+        self._card_frames: dict = {}
+        self._build()
+
+    def _build(self):
+        self.configure(fg_color="#07091a")
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        outer = ctk.CTkFrame(self, fg_color="transparent")
+        outer.grid(row=0, column=0, padx=32, pady=32, sticky="nsew")
+        outer.grid_columnconfigure(0, weight=1)
+
+        # Header
+        ctk.CTkLabel(
+            outer, text="Welcome to BIVAULT",
+            font=ctk.CTkFont(size=24, weight="bold"),
+            text_color="#ffffff",
+        ).grid(row=0, column=0, pady=(0, 4))
+
+        ctk.CTkLabel(
+            outer, text="Let's set up your business",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color="#e2e8f0",
+        ).grid(row=1, column=0, pady=(0, 4))
+
+        ctk.CTkLabel(
+            outer, text="Choose your business category to personalise your experience.",
+            font=ctk.CTkFont(size=11),
+            text_color="#64748b",
+        ).grid(row=2, column=0, pady=(0, 20))
+
+        # Business type cards
+        cards_frame = ctk.CTkFrame(outer, fg_color="transparent")
+        cards_frame.grid(row=3, column=0, sticky="ew")
+        cards_frame.columnconfigure(0, weight=1)
+
+        for i, (key, info) in enumerate(BUSINESS_TYPES.items()):
+            card = ctk.CTkFrame(
+                cards_frame, fg_color="#111827", corner_radius=12,
+                border_width=2, border_color="#1e293b",
+            )
+            card.grid(row=i, column=0, sticky="ew", pady=4)
+            card.columnconfigure(1, weight=1)
+
+            icon_lbl = ctk.CTkLabel(
+                card, text=info["icon"],
+                font=ctk.CTkFont(size=22),
+                text_color="#94a3b8", width=48,
+            )
+            icon_lbl.grid(row=0, column=0, rowspan=2, padx=(14, 8), pady=12)
+
+            ctk.CTkLabel(
+                card, text=info["label"],
+                font=ctk.CTkFont(size=13, weight="bold"),
+                text_color="#f1f5f9", anchor="w",
+            ).grid(row=0, column=1, sticky="w", pady=(10, 0))
+
+            ctk.CTkLabel(
+                card, text=info["description"],
+                font=ctk.CTkFont(size=10),
+                text_color="#64748b", anchor="w",
+            ).grid(row=1, column=1, sticky="w", pady=(0, 10))
+
+            # Checkmark column
+            check = ctk.CTkLabel(
+                card, text="", font=ctk.CTkFont(size=16),
+                text_color="#3b82f6", width=32,
+            )
+            check.grid(row=0, column=2, rowspan=2, padx=(4, 12))
+
+            self._card_frames[key] = (card, check)
+
+            def _select(k=key):
+                self._select_type(k)
+
+            for w in [card, icon_lbl, check]:
+                w.bind("<Button-1>", lambda e, k=key: self._select_type(k))
+                w.configure(cursor="hand2")
+            for child in card.winfo_children():
+                child.bind("<Button-1>", lambda e, k=key: self._select_type(k))
+                child.configure(cursor="hand2")
+
+        # Selected profile display
+        self._profile_frame = ctk.CTkFrame(outer, fg_color="transparent")
+        self._profile_frame.grid(row=4, column=0, sticky="ew", pady=(16, 4))
+        self._profile_frame.columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            self._profile_frame,
+            text="Selected business profile",
+            font=ctk.CTkFont(size=10),
+            text_color="#0d9488",
+        ).grid(row=0, column=0, sticky="w")
+
+        self._profile_name = ctk.CTkLabel(
+            self._profile_frame, text="—",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color="#f1f5f9",
+        )
+        self._profile_name.grid(row=1, column=0, sticky="w")
+
+        ctk.CTkLabel(
+            outer,
+            text="You can enable additional modules later from Settings.",
+            font=ctk.CTkFont(size=10),
+            text_color="#334155",
+        ).grid(row=5, column=0, pady=(0, 16))
+
+        self._continue_btn = ctk.CTkButton(
+            outer,
+            text="Continue with this business type",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            height=48, corner_radius=24,
+            fg_color="#f8fafc", hover_color="#e2e8f0",
+            text_color="#0f172a",
+            state="disabled",
+            command=self._confirm,
+        )
+        self._continue_btn.grid(row=6, column=0, sticky="ew", pady=(0, 4))
+
+        # Pre-select first option
+        self._select_type("general_retail")
+
+    def _select_type(self, key: str):
+        self._selected = key
+        for k, (card, check) in self._card_frames.items():
+            if k == key:
+                card.configure(border_color="#3b82f6", fg_color="#0d1a2e")
+                check.configure(text="✓")
+            else:
+                card.configure(border_color="#1e293b", fg_color="#111827")
+                check.configure(text="")
+        info = BUSINESS_TYPES[key]
+        self._profile_name.configure(text=info["label"])
+        self._continue_btn.configure(state="normal")
+
+    def _confirm(self):
+        if not self._selected:
+            return
+        cfg = db.get_config()
+        cfg["business_type"] = self._selected
+        cfg["enabled_modules"] = BUSINESS_TYPES[self._selected]["modules"]
+        db.save_config(cfg)
         self.destroy()
 
 
@@ -6585,6 +6787,9 @@ class SettingsPage(BasePage):
         self._build_email_tab(t8, firm)
         t9 = tabs.add("🖨  Printer")
         self._build_printer_tab(t9)
+        t_biz = tabs.add("🏷  Business Profile")
+        self._build_business_profile_tab(t_biz)
+
         is_admin = self.app.current_user.get("role") == "admin"
         if is_admin:
             t5 = tabs.add("👥  Users")
@@ -7026,6 +7231,84 @@ class SettingsPage(BasePage):
         self._refresh_preview()
 
     # ── Printer Tab ───────────────────────────────────────────────────────────
+
+    def _build_business_profile_tab(self, parent):
+        cfg = db.get_config()
+        current_type    = cfg.get("business_type", "general_retail")
+        enabled_modules = set(cfg.get("enabled_modules", []))
+
+        sc = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        sc.pack(fill="both", expand=True)
+
+        # Current profile header
+        biz_info  = BUSINESS_TYPES.get(current_type, BUSINESS_TYPES["other"])
+        hdr = ctk.CTkFrame(sc, fg_color=COLORS["card_bg"], corner_radius=10,
+                           border_width=1, border_color=COLORS["border"])
+        hdr.pack(fill="x", pady=(0, 16))
+        hdr.columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(hdr, text=biz_info["icon"],
+                     font=ctk.CTkFont(size=28)).grid(row=0, column=0, rowspan=2,
+                                                     padx=16, pady=14)
+        ctk.CTkLabel(hdr, text=biz_info["label"],
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color=COLORS["text"]).grid(row=0, column=1, sticky="w", pady=(10, 0))
+        ctk.CTkLabel(hdr, text=biz_info["description"],
+                     font=ctk.CTkFont(size=11),
+                     text_color=COLORS["text_muted"]).grid(row=1, column=1, sticky="w", pady=(0, 10))
+
+        ctk.CTkButton(
+            hdr, text="Change Business Type", width=180, height=32,
+            fg_color="transparent", border_width=1, border_color=COLORS["accent"],
+            hover_color=COLORS["sidebar_hover"], text_color=COLORS["accent"],
+            font=ctk.CTkFont(size=11),
+            command=self._open_business_setup,
+        ).grid(row=0, column=2, rowspan=2, padx=16, pady=14)
+
+        # Modules section
+        mf = ctk.CTkFrame(sc, fg_color=COLORS["card_bg"], corner_radius=10,
+                          border_width=1, border_color=COLORS["border"])
+        mf.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(mf, text="Enabled Modules",
+                     font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=COLORS["accent"]).pack(anchor="w", padx=16, pady=(12, 4))
+        ctk.CTkLabel(mf, text="Toggle modules to customise what features appear in the sidebar.",
+                     font=ctk.CTkFont(size=10),
+                     text_color=COLORS["text_muted"]).pack(anchor="w", padx=16, pady=(0, 10))
+
+        self._module_vars: dict = {}
+        for mod_key, mod_label in MODULE_LABELS.items():
+            row_f = ctk.CTkFrame(mf, fg_color="transparent")
+            row_f.pack(fill="x", padx=16, pady=2)
+            var = ctk.BooleanVar(value=(mod_key in enabled_modules))
+            self._module_vars[mod_key] = var
+            ctk.CTkCheckBox(
+                row_f, text=mod_label, variable=var,
+                font=ctk.CTkFont(size=12),
+                text_color=COLORS["text"],
+                fg_color=COLORS["accent"], hover_color=COLORS["accent"],
+                checkmark_color="#ffffff",
+            ).pack(side="left")
+
+        ctk.CTkButton(
+            sc, text="💾  Save Module Settings",
+            height=40, width=220,
+            fg_color=COLORS["accent"], hover_color="#0a7a70",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._save_modules,
+        ).pack(anchor="w", pady=(8, 0))
+
+    def _open_business_setup(self):
+        win = BusinessSetupWindow()
+        win.grab_set()
+        self.wait_window(win)
+        self.app._show_page("settings")
+
+    def _save_modules(self):
+        cfg = db.get_config()
+        cfg["enabled_modules"] = [k for k, v in self._module_vars.items() if v.get()]
+        db.save_config(cfg)
+        messagebox.showinfo("Saved", "Module settings updated.\nChanges take effect on next login.")
 
     def _build_printer_tab(self, parent):
         import thermal_receipt
@@ -19257,6 +19540,11 @@ if __name__ == "__main__":
 
     # Reload config after activation (may have just been written)
     cfg = app_config.load()
+
+    # ── Business setup (first run — no business_type set) ─────────────────────
+    if not cfg.get("business_type"):
+        _setup_win = BusinessSetupWindow()
+        _setup_win.mainloop()
 
     # ── License check (fail closed) ──────────────────────────────────────────
     def _license_error(msg: str) -> None:
