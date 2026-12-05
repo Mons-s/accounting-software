@@ -1004,9 +1004,18 @@ def _migrate_db():
                     unit_name         TEXT    NOT NULL,
                     conversion_factor REAL    NOT NULL DEFAULT 1.0,
                     is_base           INTEGER NOT NULL DEFAULT 0,
+                    tier              TEXT    NOT NULL DEFAULT 'sale',
                     created_at        TEXT    DEFAULT (datetime('now'))
                 )
             """)
+
+        # tier column on unit_conversions (3-tier unit system)
+        if "unit_conversions" in tables:
+            uc_cols = {col[1] for col in conn.execute("PRAGMA table_info(unit_conversions)").fetchall()}
+            if "tier" not in uc_cols:
+                conn.execute("ALTER TABLE unit_conversions ADD COLUMN tier TEXT DEFAULT 'sale'")
+                # Existing is_base=1 rows are stock units
+                conn.execute("UPDATE unit_conversions SET tier='stock' WHERE is_base=1")
 
         # batch_id on invoice_items (pharmacy FEFO tracking)
         ii_cols3 = {col[1] for col in conn.execute("PRAGMA table_info(invoice_items)").fetchall()}
@@ -1697,22 +1706,34 @@ def deduct_batches_fefo(conn, product_id, qty_to_deduct):
 
 # ── Unit Conversions ──────────────────────────────────────────────────────────
 
-def get_unit_conversions(product_id):
+def get_unit_conversions(product_id, tier=None):
+    """Return unit conversions for a product, optionally filtered by tier ('purchase'|'sale'|'stock')."""
     with get_connection() as conn:
+        if tier:
+            return conn.execute(
+                "SELECT * FROM unit_conversions WHERE product_id=? AND tier=? ORDER BY unit_name",
+                (product_id, tier)
+            ).fetchall()
         return conn.execute(
-            "SELECT * FROM unit_conversions WHERE product_id=? ORDER BY is_base DESC, unit_name",
+            "SELECT * FROM unit_conversions WHERE product_id=? ORDER BY is_base DESC, tier, unit_name",
             (product_id,)
         ).fetchall()
 
 
 def save_unit_conversions(product_id, conversions):
-    """Replace all unit conversions for a product. conversions: list of (unit_name, factor, is_base)."""
+    """Replace all unit conversions for a product.
+
+    conversions: list of (unit_name, factor, tier)
+    tier: 'stock' (base, factor=1), 'purchase', or 'sale'
+    """
     with get_connection() as conn:
         conn.execute("DELETE FROM unit_conversions WHERE product_id=?", (product_id,))
-        for unit_name, factor, is_base in conversions:
+        for unit_name, factor, tier in conversions:
+            is_base = 1 if tier == "stock" else 0
             conn.execute(
-                "INSERT INTO unit_conversions (product_id, unit_name, conversion_factor, is_base) VALUES (?,?,?,?)",
-                (product_id, unit_name, float(factor), 1 if is_base else 0),
+                "INSERT INTO unit_conversions (product_id, unit_name, conversion_factor, is_base, tier)"
+                " VALUES (?,?,?,?,?)",
+                (product_id, unit_name, float(factor), is_base, tier),
             )
         conn.commit()
 
@@ -3035,8 +3056,10 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
                   it["total_amt"]))
 
             # Batch tracking: create batch entry when product_id + expiry provided
-            pid_b  = it.get("product_id")
-            expiry = (it.get("expiry_date") or "").strip()
+            pid_b    = it.get("product_id")
+            expiry   = (it.get("expiry_date") or "").strip()
+            # stock_qty: quantity in stock units (may differ from purchase qty via unit conversion)
+            stock_qty = it.get("stock_qty", it["quantity"])
             if pid_b and expiry:
                 conn.execute("""
                     INSERT INTO product_batches
@@ -3044,10 +3067,15 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
                          purchase_price, purchase_id)
                     VALUES (?,?,?,?,?,?)
                 """, (pid_b, it.get("batch_number", ""), expiry,
-                      it["quantity"], it["unit_price"], purchase_id))
+                      stock_qty, it["unit_price"], purchase_id))
                 conn.execute(
                     "UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?",
-                    (it["quantity"], pid_b)
+                    (stock_qty, pid_b)
+                )
+            elif pid_b:
+                conn.execute(
+                    "UPDATE products SET stock_quantity = stock_quantity + ? WHERE id=?",
+                    (stock_qty, pid_b)
                 )
 
         def acct(code):

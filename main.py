@@ -3180,44 +3180,88 @@ class ProductDialog(BaseDialog):
             ctk.CTkLabel(uc_hdr, text="Unit Conversions",
                          font=ctk.CTkFont(size=12, weight="bold"),
                          text_color="#ecf0f1").pack(side="left")
-            ctk.CTkLabel(uc_hdr, text="e.g. 1 Box = 12 pcs", text_color="#95a5a6",
-                         font=ctk.CTkFont(size=10)).pack(side="left", padx=8)
+            ctk.CTkLabel(uc_hdr, text="Purchase · Stock · Sales tiers",
+                         text_color="#95a5a6", font=ctk.CTkFont(size=10)).pack(side="left", padx=8)
 
-            self._uc_rows = []
-            self._uc_frame = ctk.CTkFrame(scroll, fg_color="#16213e", corner_radius=8)
-            self._uc_frame.pack(fill="x", padx=20, pady=(4, 0))
+            # Stock unit display (read-only — taken from the Unit field above)
+            su_row = ctk.CTkFrame(scroll, fg_color="transparent")
+            su_row.pack(fill="x", padx=22, pady=(4, 0))
+            ctk.CTkLabel(su_row, text="Stock unit (inventory tracked in):",
+                         text_color="#95a5a6", font=ctk.CTkFont(size=10)).pack(side="left")
+            self._stock_unit_lbl = ctk.CTkLabel(su_row, text="",
+                                                text_color="#3498db",
+                                                font=ctk.CTkFont(size=10, weight="bold"))
+            self._stock_unit_lbl.pack(side="left", padx=6)
 
-            def _add_uc_row(unit_name="", factor="1", is_base=False):
-                row_f = ctk.CTkFrame(self._uc_frame, fg_color="transparent")
-                row_f.pack(fill="x", padx=8, pady=2)
-                u_var = ctk.StringVar(value=unit_name)
-                f_var = ctk.StringVar(value=str(factor))
-                b_var = ctk.BooleanVar(value=is_base)
-                ctk.CTkEntry(row_f, textvariable=u_var, width=120, height=28,
-                             placeholder_text="Unit name").pack(side="left", padx=(0, 4))
-                ctk.CTkLabel(row_f, text="= base ×", text_color="#95a5a6",
-                             font=ctk.CTkFont(size=10)).pack(side="left", padx=2)
-                ctk.CTkEntry(row_f, textvariable=f_var, width=70, height=28).pack(side="left", padx=4)
-                ctk.CTkCheckBox(row_f, text="Base unit", variable=b_var,
-                                font=ctk.CTkFont(size=10)).pack(side="left", padx=8)
-                entry = {"unit_var": u_var, "factor_var": f_var, "base_var": b_var, "frame": row_f}
-                self._uc_rows.append(entry)
-                ctk.CTkButton(row_f, text="✕", width=24, height=24,
-                              fg_color="#7f1f1f", hover_color="#c0392b",
+            def _refresh_stock_lbl(*_):
+                self._stock_unit_lbl.configure(text=self.unit_var.get().strip() or "pcs")
+
+            self.unit_var.trace_add("write", _refresh_stock_lbl)
+            _refresh_stock_lbl()
+
+            self._uc_purchase_rows = []
+            self._uc_sale_rows = []
+
+            def _make_uc_section(parent, label, hint, row_list, tier):
+                """Build a labelled tier section and return an add-row function."""
+                ctk.CTkLabel(parent, text=label, text_color="#bdc3c7",
+                             font=ctk.CTkFont(size=11, weight="bold")
+                             ).pack(anchor="w", padx=4, pady=(8, 0))
+                ctk.CTkLabel(parent, text=hint, text_color="#7f8c8d",
+                             font=ctk.CTkFont(size=9)).pack(anchor="w", padx=4, pady=(0, 2))
+                frame = ctk.CTkFrame(parent, fg_color="#16213e", corner_radius=6)
+                frame.pack(fill="x", pady=(2, 0))
+
+                def _add_row(unit_name="", factor="1"):
+                    row_f = ctk.CTkFrame(frame, fg_color="transparent")
+                    row_f.pack(fill="x", padx=8, pady=2)
+                    u_var = ctk.StringVar(value=unit_name)
+                    f_var = ctk.StringVar(value=str(factor))
+                    ctk.CTkEntry(row_f, textvariable=u_var, width=110, height=26,
+                                 placeholder_text="Unit name").pack(side="left", padx=(0, 4))
+                    ctk.CTkLabel(row_f, text="=", text_color="#95a5a6",
+                                 font=ctk.CTkFont(size=10)).pack(side="left", padx=2)
+                    ctk.CTkEntry(row_f, textvariable=f_var, width=60, height=26
+                                 ).pack(side="left", padx=4)
+                    ctk.CTkLabel(row_f, text="× stock unit",
+                                 text_color="#95a5a6", font=ctk.CTkFont(size=9)
+                                 ).pack(side="left", padx=2)
+                    entry = {"unit_var": u_var, "factor_var": f_var, "tier": tier, "frame": row_f}
+                    row_list.append(entry)
+                    ctk.CTkButton(row_f, text="✕", width=22, height=22,
+                                  fg_color="#7f1f1f", hover_color="#c0392b",
+                                  font=ctk.CTkFont(size=10),
+                                  command=lambda e=entry: (e["frame"].destroy(), row_list.remove(e))
+                                  ).pack(side="left", padx=2)
+
+                ctk.CTkButton(parent, text=f"+ Add {label} Unit", width=140, height=26,
+                              fg_color="#0f3460", hover_color="#1a4a8a",
                               font=ctk.CTkFont(size=10),
-                              command=lambda e=entry: (e["frame"].destroy(), self._uc_rows.remove(e))
-                              ).pack(side="left", padx=2)
+                              command=_add_row).pack(anchor="w", padx=4, pady=(4, 0))
+                return _add_row
 
-            ctk.CTkButton(scroll, text="+ Add Unit", width=120, height=28,
-                          fg_color="#0f3460", hover_color="#1a4a8a",
-                          command=_add_uc_row).pack(anchor="w", padx=22, pady=(4, 0))
+            uc_body = ctk.CTkFrame(scroll, fg_color="#16213e", corner_radius=8)
+            uc_body.pack(fill="x", padx=20, pady=(4, 0))
+
+            _add_pur_row = _make_uc_section(uc_body, "Purchase",
+                                            "Units you receive from suppliers (e.g. Box = 12 pcs)",
+                                            self._uc_purchase_rows, "purchase")
+            _add_sal_row = _make_uc_section(uc_body, "Sales",
+                                            "Units you sell to customers (e.g. Half-dozen = 6 pcs)",
+                                            self._uc_sale_rows, "sale")
 
             # Load existing conversions when editing
             if self.product:
                 for uc in db.get_unit_conversions(self.product["id"]):
-                    _add_uc_row(uc["unit_name"], uc["conversion_factor"], bool(uc["is_base"]))
+                    t = uc["tier"] if "tier" in uc.keys() else ("stock" if uc["is_base"] else "sale")
+                    if t == "purchase":
+                        _add_pur_row(uc["unit_name"], uc["conversion_factor"])
+                    elif t == "sale":
+                        _add_sal_row(uc["unit_name"], uc["conversion_factor"])
+                    # stock tier rows are displayed via the label; no editable row needed
         else:
-            self._uc_rows = []
+            self._uc_purchase_rows = []
+            self._uc_sale_rows = []
 
         # ── Variants section ──────────────────────────────────────────────────
         ctk.CTkFrame(scroll, height=1, fg_color="#2d3748").pack(fill="x", padx=20, pady=(16, 0))
@@ -3396,20 +3440,26 @@ class ProductDialog(BaseDialog):
             })
         db.save_product_variants(pid, variants)
 
-        # Save unit conversions (hardware module)
-        if hasattr(self, "_uc_rows") and self._uc_rows:
+        # Save unit conversions (hardware module) — 3-tier system
+        if hasattr(self, "_uc_purchase_rows") or hasattr(self, "_uc_sale_rows"):
             conversions = []
-            for r in self._uc_rows:
-                uname = r["unit_var"].get().strip()
-                if not uname:
-                    continue
-                try:
-                    factor = float(r["factor_var"].get() or 1)
-                except ValueError:
-                    factor = 1.0
-                conversions.append((uname, factor, r["base_var"].get()))
-            if conversions:
-                db.save_unit_conversions(pid, conversions)
+            # Stock unit row (always present, tier='stock', factor=1.0)
+            stock_unit = self.unit_var.get().strip() or "pcs"
+            conversions.append((stock_unit, 1.0, "stock"))
+            for row_list in (
+                getattr(self, "_uc_purchase_rows", []),
+                getattr(self, "_uc_sale_rows", []),
+            ):
+                for r in row_list:
+                    uname = r["unit_var"].get().strip()
+                    if not uname:
+                        continue
+                    try:
+                        factor = float(r["factor_var"].get() or 1)
+                    except ValueError:
+                        factor = 1.0
+                    conversions.append((uname, factor, r["tier"]))
+            db.save_unit_conversions(pid, conversions)
 
         db.check_and_create_alerts()
         self.app.refresh_current()
@@ -6403,17 +6453,22 @@ class InvoiceDialog(ctk.CTkToplevel):
         # Load unit conversions for hardware module
         _cfg = db.get_config()
         if "hardware_units" in _cfg.get("enabled_modules", []):
-            ucs = db.get_unit_conversions(p["id"])
-            if ucs:
+            sale_ucs = db.get_unit_conversions(p["id"], tier="sale")
+            if sale_ucs:
                 unit_opts = []
-                for uc in ucs:
-                    self._unit_conversions[uc["unit_name"]] = uc["conversion_factor"]
-                    suffix = f" ({uc['conversion_factor']:g}×)" if not uc["is_base"] else " (base)"
+                for uc in sale_ucs:
+                    factor = uc["conversion_factor"]
+                    self._unit_conversions[uc["unit_name"]] = factor
+                    suffix = f" ({factor:g}×)" if factor != 1.0 else " (base)"
                     unit_opts.append(uc["unit_name"] + suffix)
+                # Also expose the stock unit as a 1× option if not already present
+                stock_ucs = db.get_unit_conversions(p["id"], tier="stock")
+                for suc in stock_ucs:
+                    if suc["unit_name"] not in self._unit_conversions:
+                        self._unit_conversions[suc["unit_name"]] = 1.0
+                        unit_opts.insert(0, suc["unit_name"] + " (base)")
                 self._unit_combo.configure(values=unit_opts)
-                base_uc = next((uc for uc in ucs if uc["is_base"]), None)
-                if base_uc:
-                    self.add_unit_var.set(base_uc["unit_name"] + " (base)")
+                self.add_unit_var.set(unit_opts[0] if unit_opts else base_unit)
                 return
         self._unit_combo.configure(values=UOM_LIST)
         self.add_unit_var.set(base_unit)
@@ -8422,9 +8477,9 @@ class PurchaseDialog(ctk.CTkToplevel):
         # Header row
         hdr = ctk.CTkFrame(items_outer, fg_color="#0f3460", corner_radius=0)
         hdr.pack(fill="x", padx=8, pady=(8, 0))
-        for col, w in [("Product", 155), ("Description", 130), ("Batch #", 72),
-                       ("Expiry Date", 95), ("Qty", 52), ("Unit Price", 80),
-                       ("GST %", 62), ("Amount", 80), ("", 28)]:
+        for col, w in [("Product", 155), ("Description", 115), ("Batch #", 68),
+                       ("Expiry Date", 90), ("Qty", 52), ("Unit", 80), ("Unit Price", 76),
+                       ("GST %", 58), ("Amount", 76), ("", 28)]:
             ctk.CTkLabel(hdr, text=col, width=w, font=ctk.CTkFont(size=10, weight="bold"),
                          text_color="#bdc3c7", anchor="w").pack(side="left", padx=3, pady=5)
 
@@ -8467,28 +8522,31 @@ class PurchaseDialog(ctk.CTkToplevel):
         row = ctk.CTkFrame(self._items_frame, fg_color="transparent")
         row.pack(fill="x", pady=1)
 
-        prod_v = ctk.StringVar(value="— No Product —")
-        prod   = ctk.CTkComboBox(row, values=self._prod_names, variable=prod_v,
-                                  width=155, height=28)
-        desc   = ctk.CTkEntry(row, width=130, height=28, placeholder_text="Description")
-        batch  = ctk.CTkEntry(row, width=72,  height=28, placeholder_text="Batch#")
-        expiry = ctk.CTkEntry(row, width=95,  height=28, placeholder_text="YYYY-MM-DD")
-        qty    = ctk.CTkEntry(row, width=52,  height=28, placeholder_text="1")
-        price  = ctk.CTkEntry(row, width=80,  height=28, placeholder_text="0.00")
-        gst_v  = ctk.StringVar(value="18")
-        gst    = ctk.CTkComboBox(row, values=self.GST_RATES, variable=gst_v, width=62, height=28)
-        amt_l  = ctk.CTkLabel(row, text="₹ 0.00", width=80, font=ctk.CTkFont(size=11),
-                               text_color="#2ecc71", anchor="e")
-        rem    = ctk.CTkButton(row, text="✕", width=28, height=28,
-                                fg_color="transparent", hover_color="#7f1f1f",
-                                font=ctk.CTkFont(size=10))
+        prod_v  = ctk.StringVar(value="— No Product —")
+        unit_v  = ctk.StringVar(value="pcs")
+        prod    = ctk.CTkComboBox(row, values=self._prod_names, variable=prod_v,
+                                   width=155, height=28)
+        desc    = ctk.CTkEntry(row, width=115, height=28, placeholder_text="Description")
+        batch   = ctk.CTkEntry(row, width=68,  height=28, placeholder_text="Batch#")
+        expiry  = ctk.CTkEntry(row, width=90,  height=28, placeholder_text="YYYY-MM-DD")
+        qty     = ctk.CTkEntry(row, width=52,  height=28, placeholder_text="1")
+        unit_cb = ctk.CTkComboBox(row, values=["pcs"], variable=unit_v, width=80, height=28)
+        price   = ctk.CTkEntry(row, width=76,  height=28, placeholder_text="0.00")
+        gst_v   = ctk.StringVar(value="18")
+        gst     = ctk.CTkComboBox(row, values=self.GST_RATES, variable=gst_v, width=58, height=28)
+        amt_l   = ctk.CTkLabel(row, text="₹ 0.00", width=76, font=ctk.CTkFont(size=11),
+                                text_color="#2ecc71", anchor="e")
+        rem     = ctk.CTkButton(row, text="✕", width=28, height=28,
+                                 fg_color="transparent", hover_color="#7f1f1f",
+                                 font=ctk.CTkFont(size=10))
 
-        for w in (prod, desc, batch, expiry, qty, price, gst, amt_l, rem):
+        for w in (prod, desc, batch, expiry, qty, unit_cb, price, gst, amt_l, rem):
             w.pack(side="left", padx=3)
 
         item = {"frame": row, "prod_v": prod_v, "desc": desc, "batch": batch,
-                "expiry": expiry, "qty": qty, "price": price,
-                "gst_v": gst_v, "amt_l": amt_l}
+                "expiry": expiry, "qty": qty, "unit_v": unit_v, "unit_cb": unit_cb,
+                "price": price, "gst_v": gst_v, "amt_l": amt_l,
+                "_unit_map": {}}  # unit_name -> conversion_factor (purchase tier)
         self.items.append(item)
         rem.configure(command=lambda it=item: self._remove_item_row(it))
 
@@ -8502,6 +8560,28 @@ class PurchaseDialog(ctk.CTkToplevel):
                 price.delete(0, "end")
                 price.insert(0, str(p.get("cost_price") or p.get("unit_price") or ""))
                 gst_v.set(str(int(p.get("gst_rate") or 18)))
+                # Load purchase-tier unit conversions
+                _cfg = db.get_config()
+                item["_unit_map"] = {}
+                if "hardware_units" in _cfg.get("enabled_modules", []):
+                    pur_ucs = db.get_unit_conversions(p["id"], tier="purchase")
+                    stock_ucs = db.get_unit_conversions(p["id"], tier="stock")
+                    if pur_ucs or stock_ucs:
+                        opts = []
+                        for suc in stock_ucs:
+                            item["_unit_map"][suc["unit_name"]] = 1.0
+                            opts.insert(0, suc["unit_name"] + " (base)")
+                        for uc in pur_ucs:
+                            item["_unit_map"][uc["unit_name"]] = uc["conversion_factor"]
+                            suffix = f" ({uc['conversion_factor']:g}×)"
+                            opts.append(uc["unit_name"] + suffix)
+                        unit_cb.configure(values=opts)
+                        unit_v.set(opts[0] if opts else p.get("unit", "pcs"))
+                        self._recalc()
+                        return
+                # Default: product's unit field
+                unit_cb.configure(values=[p.get("unit", "pcs")])
+                unit_v.set(p.get("unit", "pcs"))
             self._recalc()
 
         prod_v.trace_add("write", _on_product_select)
@@ -8584,6 +8664,11 @@ class PurchaseDialog(ctk.CTkToplevel):
             else:
                 igst = gst_amt
             p = self._prod_map.get(prod_name)
+            # Resolve unit conversion → stock qty
+            unit_raw = it["unit_v"].get() if it.get("unit_v") else "pcs"
+            unit_key = unit_raw.split(" (")[0] if " (" in unit_raw else unit_raw
+            factor   = it.get("_unit_map", {}).get(unit_key, 1.0)
+            stock_qty = round(qty * factor, 4)
             rows.append({
                 "description": desc, "quantity": qty, "unit_price": price,
                 "gst_rate": gst_r, "taxable_value": taxable, "gst_amt": gst_amt,
@@ -8592,6 +8677,7 @@ class PurchaseDialog(ctk.CTkToplevel):
                 "product_id":   p["id"] if p else None,
                 "batch_number": it["batch"].get().strip(),
                 "expiry_date":  it["expiry"].get().strip(),
+                "stock_qty":    stock_qty,
             })
 
         if not rows:
