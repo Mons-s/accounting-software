@@ -217,7 +217,7 @@ class App(ctk.CTk):
         self.current_page = None
         self._show_page(self._current_page_name)
 
-    _STAFF_PAGES = frozenset({"dashboard", "orders", "stock", "clients",
+    _STAFF_PAGES = frozenset({"dashboard", "pos", "orders", "stock", "clients",
                               "invoices", "payments", "purchase_orders",
                               "daily_closing", "alerts"})
     _ACCOUNTANT_PAGES = frozenset({
@@ -251,6 +251,7 @@ class App(ctk.CTk):
             import traceback as _tb
             page_map = {
                 "dashboard": DashboardPage,
+                "pos":       CashierPOSPage,
                 "orders": OrdersPage,
                 "stock": StockPage,
                 "stock_valuation": StockValuationPage,
@@ -1272,6 +1273,7 @@ class AddEditUserDialog(ctk.CTkToplevel):
 class Sidebar(ctk.CTkFrame):
     NAV_ITEMS = [
         ("dashboard",      "⊞  Dashboard"),
+        ("pos",            "🧾  POS Billing"),
         ("orders",         "≡  Orders"),
         ("stock",          "▦  Stock"),
         ("stock_valuation","◈  Stock Valuation"),
@@ -1312,7 +1314,7 @@ class Sidebar(ctk.CTkFrame):
     ]
 
     NAV_SECTIONS = [
-        ("MAIN",    ["dashboard", "orders", "stock", "stock_valuation", "clients"]),
+        ("MAIN",    ["dashboard", "pos", "orders", "stock", "stock_valuation", "clients"]),
         ("SALES",   ["invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "vendor_aging", "cdn", "tds"]),
         ("FINANCE", ["advances", "cheques", "expenses", "ledger", "fin_year"]),
         ("ASSETS",  ["godowns", "fixed_assets", "payroll"]),
@@ -18927,6 +18929,541 @@ class CloseShiftDialog(ctk.CTkToplevel):
             messagebox.showerror("Error", str(e), parent=self)
 
 
+# ── Cashier POS (embedded page — accessible to admin/staff in main app) ────────
+
+class CashierPOSPage(BasePage):
+    """Inline POS billing page embedded in the main App content area."""
+
+    _BARCODE_GAP_MS = 80
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._cart: list[dict] = []
+        self._all_products: list[dict] = []
+        self._active_category: str = "All"
+        self._selected_client: dict | None = None
+        self._payment_mode: str = "Cash"
+        self._cat_btns: dict = {}
+        self._barcode_buf = ""
+        self._barcode_ts  = 0.0
+        self.bind("<Key>", self._on_key)
+        self._build()
+        self._load_products()
+
+    # ── build ─────────────────────────────────────────────────────────────────
+
+    def _build(self):
+        self.grid_columnconfigure(0, weight=3)
+        self.grid_columnconfigure(1, weight=2)
+        self.grid_rowconfigure(0, weight=1)
+
+        # ── header bar ──────────────────────────────────────────────────────
+        hdr = ctk.CTkFrame(self, fg_color="#0d1424", corner_radius=0, height=46)
+        hdr.grid(row=0, column=0, columnspan=2, sticky="ew")
+        hdr.grid_columnconfigure(1, weight=1)
+        hdr.grid_propagate(False)
+        ctk.CTkLabel(hdr, text="🧾  POS Billing",
+                     font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color="#2dd4bf").grid(row=0, column=0, padx=18, pady=8)
+        ctk.CTkLabel(hdr, text="Scan barcode or search product, add to cart, collect payment",
+                     text_color="#64748b", font=ctk.CTkFont(size=11)
+                     ).grid(row=0, column=1, sticky="w", padx=4)
+        ctk.CTkButton(hdr, text="🗑  Clear Cart", width=110, height=28,
+                      fg_color="#1a2235", hover_color="#2a3245",
+                      font=ctk.CTkFont(size=11),
+                      command=self._clear_cart).grid(row=0, column=2, padx=(0, 14), pady=8)
+
+        # ── left: search + categories + products ────────────────────────────
+        left = ctk.CTkFrame(self, fg_color="#0d1424", corner_radius=10)
+        left.grid(row=1, column=0, padx=(14, 7), pady=(10, 14), sticky="nsew")
+        left.grid_rowconfigure(3, weight=1)
+        left.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(left, text="Search product / scan barcode",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8"
+                     ).grid(row=0, column=0, sticky="w", padx=14, pady=(10, 0))
+        self._search_var = ctk.StringVar()
+        self._search_var.trace_add("write", lambda *_: self._refresh_results())
+        se = ctk.CTkEntry(left, textvariable=self._search_var,
+                          placeholder_text="🔍  Type name or scan barcode…",
+                          height=36, font=ctk.CTkFont(size=12))
+        se.grid(row=1, column=0, padx=14, pady=(4, 4), sticky="ew")
+        se.focus()
+
+        self._cat_frame = ctk.CTkFrame(left, fg_color="transparent")
+        self._cat_frame.grid(row=2, column=0, padx=14, pady=(0, 6), sticky="ew")
+
+        self._results_frame = ctk.CTkScrollableFrame(
+            left, fg_color="transparent", corner_radius=0)
+        self._results_frame.grid(row=3, column=0, sticky="nsew", padx=4, pady=(0, 8))
+        self._results_frame.grid_columnconfigure(0, weight=1)
+
+        # ── right: cart ─────────────────────────────────────────────────────
+        right = ctk.CTkFrame(self, fg_color="#0d1424", corner_radius=10)
+        right.grid(row=1, column=1, padx=(7, 14), pady=(10, 14), sticky="nsew")
+        right.grid_rowconfigure(2, weight=1)
+        right.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(right, text="Cart",
+                     font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color="#2dd4bf").grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+
+        # customer lookup
+        cb = ctk.CTkFrame(right, fg_color="#111827", corner_radius=6)
+        cb.grid(row=1, column=0, padx=14, pady=(0, 6), sticky="ew")
+        cb.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(cb, text="Customer", width=65,
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8"
+                     ).grid(row=0, column=0, padx=(8, 4), pady=(6, 2))
+        self._phone_var = ctk.StringVar()
+        pe = ctk.CTkEntry(cb, textvariable=self._phone_var,
+                          placeholder_text="Phone…", height=28,
+                          font=ctk.CTkFont(size=11))
+        pe.grid(row=0, column=1, padx=4, pady=(6, 2), sticky="ew")
+        pe.bind("<Return>", lambda _: self._lookup_customer())
+        ctk.CTkButton(cb, text="Find", width=48, height=28,
+                      fg_color="#1e3a5f", hover_color="#2a4a6f",
+                      font=ctk.CTkFont(size=11),
+                      command=self._lookup_customer
+                      ).grid(row=0, column=2, padx=(4, 8), pady=(6, 2))
+        self._cust_lbl = ctk.CTkLabel(
+            cb, text="👤  Walk-in customer",
+            font=ctk.CTkFont(size=10), text_color="#64748b", anchor="w")
+        self._cust_lbl.grid(row=1, column=0, columnspan=3,
+                            sticky="w", padx=10, pady=(0, 6))
+
+        self._cart_frame = ctk.CTkScrollableFrame(
+            right, fg_color="transparent", corner_radius=0)
+        self._cart_frame.grid(row=2, column=0, sticky="nsew", padx=4)
+        self._cart_frame.grid_columnconfigure(0, weight=1)
+
+        # totals footer
+        foot = ctk.CTkFrame(right, fg_color="transparent")
+        foot.grid(row=3, column=0, sticky="ew", padx=14, pady=10)
+        foot.grid_columnconfigure(0, weight=1)
+
+        bd = ctk.CTkFrame(foot, fg_color="#111827", corner_radius=6)
+        bd.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        bd.grid_columnconfigure(1, weight=1)
+        for lbl_text, attr in [("Subtotal", "_subtotal_lbl"),
+                                ("GST",      "_gst_lbl")]:
+            r_idx = 0 if attr == "_subtotal_lbl" else 1
+            ctk.CTkLabel(bd, text=lbl_text, font=ctk.CTkFont(size=11),
+                         text_color="#64748b").grid(row=r_idx, column=0,
+                                                    sticky="w", padx=10,
+                                                    pady=(8 if r_idx == 0 else 2, 2))
+            v = ctk.CTkLabel(bd, text="₹ 0.00",
+                             font=ctk.CTkFont(size=11), text_color="#94a3b8", anchor="e")
+            v.grid(row=r_idx, column=1, sticky="e", padx=10,
+                   pady=(8 if r_idx == 0 else 2, 2))
+            setattr(self, attr, v)
+
+        ctk.CTkFrame(bd, fg_color="#1e2a3a", height=1).grid(
+            row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
+        ctk.CTkLabel(bd, text="TOTAL", font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color="#2ecc71").grid(row=3, column=0,
+                                                sticky="w", padx=10, pady=(2, 8))
+        self._total_lbl = ctk.CTkLabel(bd, text="₹ 0.00",
+                                        font=ctk.CTkFont(size=14, weight="bold"),
+                                        text_color="#2ecc71", anchor="e")
+        self._total_lbl.grid(row=3, column=1, sticky="e", padx=10, pady=(2, 8))
+
+        # payment mode
+        pr = ctk.CTkFrame(foot, fg_color="transparent")
+        pr.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        ctk.CTkLabel(pr, text="Pay via", font=ctk.CTkFont(size=11),
+                     text_color="#64748b").pack(side="left", padx=(0, 8))
+        self._pay_seg = ctk.CTkSegmentedButton(
+            pr, values=["💵 Cash", "📱 UPI", "💳 Card"],
+            fg_color="#111827", selected_color="#0d9488",
+            selected_hover_color="#0a7a70",
+            unselected_color="#1a2235", unselected_hover_color="#2a3245",
+            text_color="#ffffff", text_color_disabled="#94a3b8",
+            font=ctk.CTkFont(size=11), height=30,
+            command=lambda v: setattr(self, "_payment_mode", v.split()[-1]),
+        )
+        self._pay_seg.set("💵 Cash")
+        self._pay_seg.pack(side="left", fill="x", expand=True)
+
+        ctk.CTkButton(foot, text="💾  Save Bill", height=40,
+                      fg_color="#0d9488", hover_color="#0a7a70",
+                      font=ctk.CTkFont(size=14, weight="bold"),
+                      command=self._save_bill).grid(row=2, column=0, sticky="ew")
+
+    # ── data ──────────────────────────────────────────────────────────────────
+
+    def refresh(self):
+        self._load_products()
+
+    @staticmethod
+    def _product_to_dict(p) -> dict:
+        from decimal import Decimal
+        return {k: float(v) if isinstance(v, Decimal) else v for k, v in dict(p).items()}
+
+    def _load_products(self):
+        self._all_products = [self._product_to_dict(p) for p in db.get_all_products()]
+        self._rebuild_category_tabs()
+        self._refresh_results()
+
+    # ── category tabs ─────────────────────────────────────────────────────────
+
+    def _rebuild_category_tabs(self):
+        for w in self._cat_frame.winfo_children():
+            w.destroy()
+        self._cat_btns.clear()
+        cats = ["All"] + sorted({p.get("category") or ""
+                                  for p in self._all_products if p.get("category")})
+        if self._active_category not in cats:
+            self._active_category = "All"
+        for cat in cats:
+            self._make_cat_btn(cat, active=(cat == self._active_category))
+
+    def _make_cat_btn(self, cat: str, active: bool = False):
+        btn = ctk.CTkButton(
+            self._cat_frame, text=cat, height=26,
+            fg_color="#0d9488" if active else "#1a2235",
+            hover_color="#0a7a70" if active else "#2a3245",
+            text_color="#ffffff" if active else "#94a3b8",
+            font=ctk.CTkFont(size=11), corner_radius=12,
+            command=lambda c=cat: self._select_category(c),
+        )
+        btn.pack(side="left", padx=(0, 4))
+        self._cat_btns[cat] = btn
+
+    def _select_category(self, cat: str):
+        self._active_category = cat
+        for c, btn in self._cat_btns.items():
+            active = c == cat
+            btn.configure(
+                fg_color="#0d9488" if active else "#1a2235",
+                hover_color="#0a7a70" if active else "#2a3245",
+                text_color="#ffffff" if active else "#94a3b8",
+            )
+        self._refresh_results()
+
+    # ── product search ────────────────────────────────────────────────────────
+
+    def _refresh_results(self):
+        for w in self._results_frame.winfo_children():
+            w.destroy()
+        q = self._search_var.get().strip().lower()
+        pool = self._all_products
+        if self._active_category != "All":
+            pool = [p for p in pool if (p.get("category") or "") == self._active_category]
+        matches = ([p for p in pool
+                    if q in p["name"].lower() or q in (p.get("sku") or "").lower()]
+                   if q else pool[:60])
+        if not matches:
+            ctk.CTkLabel(self._results_frame, text="No products found.",
+                         text_color="#555").pack(pady=12)
+            return
+        for p in matches[:60]:
+            self._product_row(p)
+
+    def _product_row(self, p: dict):
+        row = ctk.CTkFrame(self._results_frame, fg_color="#16213e", corner_radius=6)
+        row.pack(fill="x", pady=2, padx=2)
+        row.grid_columnconfigure(0, weight=1)
+        stock_color = "#e74c3c" if p.get("stock_quantity", 0) <= 0 else "#94a3b8"
+        ctk.CTkLabel(row, text=p["name"], anchor="w",
+                     font=ctk.CTkFont(size=12), text_color="#ecf0f1"
+                     ).grid(row=0, column=0, sticky="w", padx=10, pady=(6, 0))
+        ctk.CTkLabel(row,
+                     text=f"₹{p['unit_price']:,.2f}  •  Stock: {p.get('stock_quantity', 0):g}",
+                     anchor="w", font=ctk.CTkFont(size=10), text_color=stock_color,
+                     ).grid(row=1, column=0, sticky="w", padx=10, pady=(0, 6))
+        ctk.CTkButton(row, text="+ Add", width=60, height=26,
+                      fg_color="#0d9488", hover_color="#0a7a70",
+                      font=ctk.CTkFont(size=11),
+                      command=lambda prod=p: self._add_to_cart(prod)
+                      ).grid(row=0, column=1, rowspan=2, padx=8, pady=4)
+
+    # ── barcode scanner ───────────────────────────────────────────────────────
+
+    def _on_key(self, event):
+        import time
+        now = time.time() * 1000
+        if now - self._barcode_ts < self._BARCODE_GAP_MS:
+            if event.char and event.char.isprintable():
+                self._barcode_buf += event.char
+        else:
+            self._barcode_buf = event.char if (event.char and event.char.isprintable()) else ""
+        self._barcode_ts = now
+
+        if event.keysym == "Return" and len(self._barcode_buf) >= 3:
+            code = self._barcode_buf.strip()
+            self._barcode_buf = ""
+            prod = db.get_product_by_barcode(code)
+            if prod:
+                cached = next((p for p in self._all_products
+                               if p["id"] == prod["id"]), prod)
+                self._add_to_cart(cached)
+                self.after(1, lambda: self._search_var.set(""))
+            else:
+                self._search_var.set(code)
+
+    # ── cart ──────────────────────────────────────────────────────────────────
+
+    def _add_to_cart(self, product: dict):
+        stock = int(product.get("stock_quantity") or 0)
+        for entry in self._cart:
+            if entry["product"]["id"] == product["id"]:
+                if entry["qty"] >= stock:
+                    messagebox.showwarning("Stock limit",
+                                           f"Only {stock} unit(s) available.")
+                    return
+                entry["qty"] += 1
+                self._refresh_cart()
+                return
+        if stock < 1:
+            messagebox.showwarning("Out of stock",
+                                   f"{product['name']} is out of stock.")
+            return
+        self._cart.append({"product": product, "qty": 1})
+        self._refresh_cart()
+        self.after(1, lambda: self._search_var.set(""))
+
+    def _refresh_cart(self):
+        for w in self._cart_frame.winfo_children():
+            w.destroy()
+        if not self._cart:
+            ctk.CTkLabel(self._cart_frame, text="Cart is empty.",
+                         text_color="#555").pack(pady=20)
+            self._subtotal_lbl.configure(text="₹ 0.00")
+            self._gst_lbl.configure(text="₹ 0.00")
+            self._total_lbl.configure(text="₹ 0.00")
+            return
+        subtotal = gst_total = 0.0
+        for idx, entry in enumerate(self._cart):
+            p   = entry["product"]
+            qty = entry["qty"]
+            line_total = round(qty * float(p["unit_price"]), 2)
+            line_gst   = round(line_total * float(p.get("gst_rate") or 0) / 100, 2)
+            line_grand = round(line_total + line_gst, 2)
+            gst_total += line_gst
+            subtotal  += line_total
+            row = ctk.CTkFrame(self._cart_frame, fg_color="#16213e", corner_radius=6)
+            row.pack(fill="x", pady=2, padx=2)
+            row.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(row, text=p["name"], anchor="w",
+                         font=ctk.CTkFont(size=11), text_color="#ecf0f1"
+                         ).grid(row=0, column=0, sticky="w", padx=8, pady=(4, 0))
+            ctrl = ctk.CTkFrame(row, fg_color="transparent")
+            ctrl.grid(row=1, column=0, sticky="w", padx=6, pady=(0, 2))
+            ctk.CTkButton(ctrl, text="−", width=24, height=22,
+                          fg_color="#1a2235", hover_color="#2a3245",
+                          command=lambda i=idx: self._change_qty(i, -1)).pack(side="left")
+            ctk.CTkLabel(ctrl, text=f"{qty:g}", width=30,
+                         font=ctk.CTkFont(size=12), text_color="#ecf0f1"
+                         ).pack(side="left")
+            ctk.CTkButton(ctrl, text="+", width=24, height=22,
+                          fg_color="#1a2235", hover_color="#2a3245",
+                          command=lambda i=idx: self._change_qty(i, 1)).pack(side="left")
+            ctk.CTkLabel(ctrl,
+                         text=f"× ₹{p['unit_price']:,.2f}  =  ₹{line_grand:,.2f}",
+                         font=ctk.CTkFont(size=10), text_color="#64748b"
+                         ).pack(side="left", padx=(6, 0))
+            ctk.CTkButton(row, text="✕", width=26, height=22,
+                          fg_color="#7f1f1f", hover_color="#c0392b",
+                          font=ctk.CTkFont(size=10),
+                          command=lambda i=idx: self._remove_item(i)
+                          ).grid(row=0, column=1, rowspan=2, padx=6, pady=4)
+        grand = round(subtotal + gst_total, 2)
+        self._subtotal_lbl.configure(text=f"₹ {subtotal:,.2f}")
+        self._gst_lbl.configure(text=f"₹ {gst_total:,.2f}")
+        self._total_lbl.configure(text=f"₹ {grand:,.2f}")
+
+    def _change_qty(self, idx: int, delta: int):
+        entry = self._cart[idx]
+        stock = int(entry["product"].get("stock_quantity") or 0)
+        new_qty = entry["qty"] + delta
+        if new_qty > stock:
+            messagebox.showwarning("Stock limit", f"Only {stock} unit(s) available.")
+            return
+        entry["qty"] = max(1, new_qty)
+        self._refresh_cart()
+
+    def _remove_item(self, idx: int):
+        self._cart.pop(idx)
+        self._refresh_cart()
+
+    def _clear_cart(self):
+        self._cart.clear()
+        self._refresh_cart()
+        self._clear_customer()
+
+    # ── customer lookup ───────────────────────────────────────────────────────
+
+    def _lookup_customer(self):
+        phone = self._phone_var.get().strip()
+        if not phone:
+            return
+        client = db.get_client_by_phone(phone)
+        if client:
+            self._set_customer(dict(client))
+        else:
+            self._prompt_new_customer(phone)
+
+    def _set_customer(self, client: dict):
+        self._selected_client = client
+        name = client.get("name", "Customer")
+        pts  = int(client.get("loyalty_points") or 0)
+        pts_text = f"  •  ⭐ {pts} pts" if pts else ""
+        self._cust_lbl.configure(
+            text=f"👤  {name}{pts_text}    ✕ clear", text_color="#2dd4bf")
+        self._cust_lbl.bind("<Button-1>", lambda _: self._clear_customer())
+
+    def _clear_customer(self):
+        self._selected_client = None
+        if hasattr(self, "_phone_var"):
+            self._phone_var.set("")
+        if hasattr(self, "_cust_lbl"):
+            self._cust_lbl.configure(
+                text="👤  Walk-in customer", text_color="#64748b")
+            self._cust_lbl.unbind("<Button-1>")
+
+    def _prompt_new_customer(self, phone: str):
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("New Customer")
+        dlg.geometry("340x170")
+        dlg.resizable(False, False)
+        dlg.attributes("-topmost", True)
+        dlg.lift()
+        dlg.update()
+        dlg.grab_set()
+        dlg.focus_force()
+        ctk.CTkLabel(dlg, text=f"Phone {phone} not found.",
+                     font=ctk.CTkFont(size=12)).pack(pady=(14, 2))
+        ctk.CTkLabel(dlg, text="Enter name to register as new customer:",
+                     font=ctk.CTkFont(size=11), text_color="#94a3b8").pack()
+        name_var = ctk.StringVar()
+        name_entry = ctk.CTkEntry(dlg, textvariable=name_var,
+                                   placeholder_text="Customer name", height=34)
+        name_entry.pack(fill="x", padx=20, pady=8)
+        name_entry.focus()
+
+        def _save_new():
+            name = name_var.get().strip()
+            if not name:
+                return
+            cid = db.add_client_quick(name, phone)
+            dlg.destroy()
+            self._set_customer({"id": cid, "name": name,
+                                 "phone": phone, "loyalty_points": 0})
+
+        name_entry.bind("<Return>", lambda _: _save_new())
+        btn_row = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_row.pack(fill="x", padx=20, pady=(0, 10))
+        ctk.CTkButton(btn_row, text="Skip (Walk-in)", width=120, height=32,
+                      fg_color="#1a2235", hover_color="#2a3245",
+                      command=dlg.destroy).pack(side="left")
+        ctk.CTkButton(btn_row, text="Add Customer", height=32,
+                      fg_color="#0d9488", hover_color="#0a7a70",
+                      command=_save_new).pack(side="left", fill="x",
+                                              expand=True, padx=(8, 0))
+
+    # ── save bill ─────────────────────────────────────────────────────────────
+
+    def _save_bill(self):
+        if not self._cart:
+            messagebox.showwarning("Empty Cart", "Add items before saving.")
+            return
+        live = {p["id"]: int(p.get("stock_quantity") or 0)
+                for p in self._all_products}
+        over = []
+        for e in self._cart:
+            pid   = e["product"]["id"]
+            avail = live.get(pid, 0)
+            if e["qty"] > avail:
+                over.append(
+                    f"{e['product']['name']}: need {e['qty']}, only {avail} in stock")
+        if over:
+            messagebox.showerror(
+                "Stock exceeded",
+                "Cannot save bill — quantity exceeds available stock:\n\n"
+                + "\n".join(over))
+            return
+        try:
+            client_id  = (self._selected_client["id"] if self._selected_client
+                          else db.get_or_create_walkin_client())
+            billed_to  = (self._selected_client.get("name", "Customer")
+                          if self._selected_client else "Walk-in")
+            inv_number = db.generate_invoice_number()
+            today      = datetime.now().strftime("%Y-%m-%d")
+            items = [{
+                "description": e["product"]["name"],
+                "hsn_code":    e["product"].get("hsn_code", ""),
+                "quantity":    e["qty"],
+                "unit":        e["product"].get("unit", "pcs"),
+                "unit_price":  e["product"]["unit_price"],
+                "gst_rate":    e["product"].get("gst_rate", 18),
+                "product_id":  e["product"]["id"],
+            } for e in self._cart]
+            db.create_invoice(
+                invoice_number=inv_number,
+                client_id=client_id,
+                invoice_date=today,
+                due_date=today,
+                supply_type="intra",
+                items=items,
+                notes=f"Payment: {self._payment_mode}",
+                status="Paid",
+            )
+            pts_msg = ""
+            if self._selected_client and self._selected_client.get("id"):
+                grand = sum(
+                    e["qty"] * e["product"]["unit_price"] *
+                    (1 + e["product"].get("gst_rate", 18) / 100)
+                    for e in self._cart)
+                new_pts = db.award_loyalty_points(
+                    self._selected_client["id"], grand)
+                earned = max(0, int(grand / 100))
+                if earned:
+                    pts_msg = f"\n⭐ +{earned} pts (Total: {new_pts} pts)"
+            self._maybe_print_receipt(inv_number, today, items)
+            self._load_products()
+            self._clear_cart()
+            messagebox.showinfo(
+                "Bill Saved",
+                f"Bill {inv_number} saved.\nCustomer: {billed_to}\n"
+                f"Paid via: {self._payment_mode}{pts_msg}")
+        except Exception as e:
+            import traceback
+            messagebox.showerror("Error", traceback.format_exc())
+
+    def _maybe_print_receipt(self, inv_number: str, inv_date: str, items: list):
+        try:
+            import thermal_receipt
+            if not thermal_receipt.is_enabled():
+                return
+            cfg  = thermal_receipt.load_config()
+            auto = cfg.get("auto_print", True)
+            if not auto:
+                if not messagebox.askyesno(
+                        "Print Receipt", f"Print receipt for bill {inv_number}?"):
+                    return
+            firm = dict(db.get_firm_settings() or {})
+            cashier = (self.app.current_user.get("full_name")
+                       or self.app.current_user.get("username", "Staff"))
+            subtotal = gst_total = 0.0
+            for it in items:
+                taxable   = round(it["quantity"] * it["unit_price"], 2)
+                gst_amt   = round(taxable * it["gst_rate"] / 100, 2)
+                subtotal  += taxable
+                gst_total += gst_amt
+            grand_total = round(subtotal + gst_total, 2)
+            thermal_receipt.print_receipt(
+                firm=firm, items=items,
+                invoice_number=inv_number, invoice_date=inv_date,
+                cashier_name=cashier,
+                subtotal=round(subtotal, 2),
+                gst_total=round(gst_total, 2),
+                grand_total=grand_total,
+            )
+        except Exception as e:
+            messagebox.showerror("Print Error", f"Receipt not printed:\n{e}")
+
+
 # ── Cashier POS ───────────────────────────────────────────────────────────────
 
 class CashierApp(ctk.CTk):
@@ -19264,11 +19801,11 @@ class CashierApp(ctk.CTk):
         if event.keysym == "Return" and len(self._barcode_buf) >= 3:
             code = self._barcode_buf.strip()
             self._barcode_buf = ""
-            matches = [p for p in self._all_products
-                       if (p.get("sku") or "").lower() == code.lower()
-                       or p["name"].lower() == code.lower()]
-            if matches:
-                self._add_to_cart(matches[0])
+            prod = db.get_product_by_barcode(code)
+            if prod:
+                cached = next((p for p in self._all_products
+                               if p["id"] == prod["id"]), prod)
+                self._add_to_cart(cached)
                 self._search_var.set("")
             else:
                 self._search_var.set(code)
