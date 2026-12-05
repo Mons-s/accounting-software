@@ -8822,7 +8822,8 @@ class ExpensesPage(BasePage):
         self.refresh()
 
     def _shortcut_new(self):
-        ExpenseDialog(self, self.app)
+        if self.app.current_user.get("role") in ("admin", "accountant"):
+            ExpenseDialog(self, self.app)
 
     def _shortcut_find(self):
         if hasattr(self, "_search_entry"):
