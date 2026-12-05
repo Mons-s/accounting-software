@@ -2684,6 +2684,149 @@ class ProductLabelDialog(ctk.CTkToplevel):
             messagebox.showerror("Print Error", str(e), parent=self)
 
 
+# ── Excel Import Dialog ───────────────────────────────────────────────────────
+
+class ExcelImportDialog(ctk.CTkToplevel):
+    """Shared import dialog for products and clients from Excel."""
+
+    def __init__(self, parent, app, kind: str):  # kind = "products" | "clients"
+        super().__init__(parent)
+        self.app  = app
+        self.kind = kind
+        self.title(f"Import {kind.title()} from Excel")
+        self.geometry("560x500")
+        self.resizable(False, False)
+        self.grab_set()
+        self._filepath   = None
+        self._valid_rows = []
+        self._errors     = []
+        self._build()
+
+    def _build(self):
+        ctk.CTkLabel(self, text=f"Import {self.kind.title()} from Excel",
+                     font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(20, 4))
+        ctk.CTkLabel(self,
+                     text="Download the template, fill it in, then upload.",
+                     font=ctk.CTkFont(size=12), text_color="#95a5a6").pack(pady=(0, 12))
+
+        # Step 1 — download template
+        f1 = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=8)
+        f1.pack(fill="x", padx=24, pady=4)
+        ctk.CTkLabel(f1, text="Step 1: Download the Excel template",
+                     font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=12, pady=10)
+        ctk.CTkButton(f1, text="⬇ Template", width=110,
+                      fg_color="#0d9488", hover_color="#0a7a70",
+                      command=self._download_template).pack(side="right", padx=12, pady=8)
+
+        # Step 2 — choose file
+        f2 = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=8)
+        f2.pack(fill="x", padx=24, pady=4)
+        ctk.CTkLabel(f2, text="Step 2: Choose your filled Excel file",
+                     font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=12, pady=10)
+        ctk.CTkButton(f2, text="📂 Browse…", width=110,
+                      fg_color="#2980b9", hover_color="#1a6a9a",
+                      command=self._choose_file).pack(side="right", padx=12, pady=8)
+
+        self._file_lbl = ctk.CTkLabel(self, text="No file selected",
+                                       font=ctk.CTkFont(size=11), text_color="#95a5a6")
+        self._file_lbl.pack(pady=(0, 4))
+
+        # Preview area
+        pf = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=8)
+        pf.pack(fill="both", expand=True, padx=24, pady=4)
+        self._preview = ctk.CTkTextbox(pf, font=ctk.CTkFont(family="Courier", size=11),
+                                        fg_color="#0f1b2d", text_color="#95a5a6")
+        self._preview.pack(fill="both", expand=True, padx=8, pady=8)
+        self._preview.insert("end", "Open a file to preview…")
+        self._preview.configure(state="disabled")
+
+        # Action buttons
+        br = ctk.CTkFrame(self, fg_color="transparent")
+        br.pack(fill="x", padx=24, pady=(8, 20))
+        ctk.CTkButton(br, text="Cancel", width=100,
+                      fg_color="#2c3e50", hover_color="#3d5166",
+                      command=self.destroy).pack(side="left")
+        self._import_btn = ctk.CTkButton(
+            br, text="✅ Import", width=120,
+            fg_color="#27ae60", hover_color="#1e8449",
+            state="disabled", command=self._do_import)
+        self._import_btn.pack(side="right")
+
+    def _download_template(self):
+        import excel_import as xi
+        fname = f"bivault_{self.kind}_template.xlsx"
+        fp = filedialog.asksaveasfilename(
+            defaultextension=".xlsx",
+            filetypes=[("Excel files", "*.xlsx")],
+            initialfile=fname,
+        )
+        if not fp:
+            return
+        tpl = xi.get_product_template() if self.kind == "products" else xi.get_client_template()
+        with open(fp, "wb") as fh:
+            fh.write(tpl)
+        messagebox.showinfo("Template Saved", f"Template saved:\n{fp}")
+
+    def _choose_file(self):
+        fp = filedialog.askopenfilename(
+            filetypes=[("Excel files", "*.xlsx *.xls"), ("All files", "*.*")],
+        )
+        if not fp:
+            return
+        import os
+        self._filepath = fp
+        self._file_lbl.configure(text=os.path.basename(fp), text_color="#2ecc71")
+        self._parse_file()
+
+    def _parse_file(self):
+        import excel_import as xi
+        if self.kind == "products":
+            rows, errors = xi.parse_product_sheet(self._filepath)
+        else:
+            rows, errors = xi.parse_client_sheet(self._filepath)
+        self._valid_rows = rows
+        self._errors     = errors
+
+        self._preview.configure(state="normal")
+        self._preview.delete("1.0", "end")
+        if rows:
+            self._preview.insert("end", f"✅  {len(rows)} rows ready to import\n")
+        if errors:
+            self._preview.insert("end",
+                f"⚠   {len(errors)} rows with errors (will be skipped):\n\n")
+            for e in errors[:20]:
+                self._preview.insert("end", f"   {e}\n")
+            if len(errors) > 20:
+                self._preview.insert("end",
+                    f"   … and {len(errors) - 20} more\n")
+        if not rows and not errors:
+            self._preview.insert("end", "No data rows found in this file.\n")
+        self._preview.configure(state="disabled")
+        self._import_btn.configure(state="normal" if rows else "disabled")
+
+    def _do_import(self):
+        import excel_import as xi
+        try:
+            if self.kind == "products":
+                result = xi.import_products(self._valid_rows)
+            else:
+                result = xi.import_clients(self._valid_rows)
+        except Exception as e:
+            messagebox.showerror("Import Error", str(e))
+            return
+        messagebox.showinfo(
+            "Import Complete",
+            f"Added:   {result['added']}\n"
+            f"Updated: {result['updated']}\n"
+            f"Skipped: {result['skipped']}",
+        )
+        try:
+            self.app._current_page.refresh()
+        except Exception:
+            pass
+        self.destroy()
+
+
 # ── Stock Page ────────────────────────────────────────────────────────────────
 
 class StockPage(BasePage):
@@ -2711,6 +2854,17 @@ class StockPage(BasePage):
             ctk.CTkButton(toolbar, text="🏭 Godowns", fg_color="#1a5276",
                           hover_color="#2980b9",
                           command=lambda: self.app.show_page("godowns")).pack(side="left", padx=4)
+        # Excel import / export
+        if is_admin:
+            ctk.CTkButton(toolbar, text="📥 Import", width=84, height=30,
+                          fg_color="#6e3dc4", hover_color="#8e44ad",
+                          font=ctk.CTkFont(size=11),
+                          command=lambda: ExcelImportDialog(self, self.app, "products")
+                          ).pack(side="right", padx=3)
+        ctk.CTkButton(toolbar, text="📤 Export", width=84, height=30,
+                      fg_color="#16213e", hover_color="#0f3460",
+                      font=ctk.CTkFont(size=11),
+                      command=self._export_excel).pack(side="right", padx=3)
 
         # Table
         tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
@@ -2791,6 +2945,26 @@ class StockPage(BasePage):
     def _adjust_stock_dialog(self):
         AdjustStockDialog(self, self.app)
 
+    def _export_excel(self):
+        import report_export as rex
+        products = [dict(p) for p in db.get_all_products()]
+        if not products:
+            messagebox.showinfo("No Data", "No products to export.")
+            return
+        fp = filedialog.asksaveasfilename(
+            defaultextension=".xlsx",
+            filetypes=[("Excel files", "*.xlsx")],
+            initialfile="Product_Catalogue.xlsx",
+        )
+        if not fp:
+            return
+        try:
+            firm = dict(db.get_firm_settings()) if db.get_firm_settings() else {}
+            rex.export_product_catalog_excel(products, firm, fp)
+            messagebox.showinfo("Done", f"Product catalogue saved:\n{fp}")
+        except Exception as e:
+            messagebox.showerror("Export Error", str(e))
+
 
 # ── Clients Page ──────────────────────────────────────────────────────────────
 
@@ -2810,6 +2984,17 @@ class ClientsPage(BasePage):
             ctk.CTkButton(toolbar, text="+ Add Client", fg_color="#2ecc71",
                           hover_color="#27ae60", text_color="#000",
                           command=self._add_client_dialog).pack(side="left")
+        # Excel import / export
+        if is_admin:
+            ctk.CTkButton(toolbar, text="📥 Import", width=84, height=30,
+                          fg_color="#6e3dc4", hover_color="#8e44ad",
+                          font=ctk.CTkFont(size=11),
+                          command=lambda: ExcelImportDialog(self, self.app, "clients")
+                          ).pack(side="right", padx=3)
+        ctk.CTkButton(toolbar, text="📤 Export", width=84, height=30,
+                      fg_color="#16213e", hover_color="#0f3460",
+                      font=ctk.CTkFont(size=11),
+                      command=self._export_excel).pack(side="right", padx=3)
 
         tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
         tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -2918,6 +3103,26 @@ class ClientsPage(BasePage):
         if messagebox.askyesno("Confirm Delete", f"Delete client '{name}'?"):
             db.delete_client(client_id)
             self.refresh()
+
+    def _export_excel(self):
+        import report_export as rex
+        clients = [dict(c) for c in db.get_all_clients()]
+        if not clients:
+            messagebox.showinfo("No Data", "No clients to export.")
+            return
+        fp = filedialog.asksaveasfilename(
+            defaultextension=".xlsx",
+            filetypes=[("Excel files", "*.xlsx")],
+            initialfile="Client_List.xlsx",
+        )
+        if not fp:
+            return
+        try:
+            firm = dict(db.get_firm_settings()) if db.get_firm_settings() else {}
+            rex.export_client_list_excel(clients, firm, fp)
+            messagebox.showinfo("Done", f"Client list saved:\n{fp}")
+        except Exception as e:
+            messagebox.showerror("Export Error", str(e))
 
 
 # ── Alerts Page ───────────────────────────────────────────────────────────────

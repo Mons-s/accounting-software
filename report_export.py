@@ -1840,3 +1840,78 @@ def export_cdn_excel(notes, filepath):
         ws.column_dimensions[col].width = w
 
     wb.save(filepath)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Product Catalogue Export
+# ══════════════════════════════════════════════════════════════════════════════
+
+_PROD_EXPORT_HDR = [
+    "SKU", "Name", "Barcode", "Category", "Unit", "HSN Code",
+    "GST Rate %", "Sale Price", "Cost Price", "Stock Qty", "Reorder Level", "Description",
+]
+
+
+def export_product_catalog_excel(products, firm, filepath):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Products"
+    firm_name = (firm.get("firm_name") or "") if firm else ""
+    _xl_header(ws, "Product Catalogue", f"{len(products)} products", firm_name)
+
+    rows = []
+    for p in products:
+        rows.append({"cells": [
+            _safe_cell(p.get("sku") or ""),
+            _safe_cell(p.get("name") or ""),
+            _safe_cell(p.get("barcode") or ""),
+            _safe_cell(p.get("category") or ""),
+            _safe_cell(p.get("unit") or ""),
+            _safe_cell(p.get("hsn_code") or ""),
+            round(float(p.get("gst_rate") or 0), 2),
+            round(float(p.get("unit_price") or 0), 2),
+            round(float(p.get("cost_price") or 0), 2),
+            int(p.get("stock_quantity") or 0),
+            int(p.get("low_stock_threshold") or 0),
+            _safe_cell(p.get("description") or ""),
+        ], "style": "data"})
+
+    _xl_multi_col(ws, _PROD_EXPORT_HDR, rows,
+                  right_cols={6, 7, 8, 9, 10},
+                  num_cols={6, 7, 8, 9, 10})
+    _xl_col_widths(ws, [12, 28, 16, 14, 8, 10, 10, 12, 12, 10, 12, 30])
+    wb.save(filepath)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Client List Export
+# ══════════════════════════════════════════════════════════════════════════════
+
+_CLIENT_EXPORT_HDR = [
+    "Name", "Phone", "Email", "GSTIN", "State", "Address", "Credit Limit (₹)",
+]
+
+
+def export_client_list_excel(clients, firm, filepath):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Clients"
+    firm_name = (firm.get("firm_name") or "") if firm else ""
+    _xl_header(ws, "Client List", f"{len(clients)} clients", firm_name)
+
+    rows = []
+    for c in clients:
+        rows.append({"cells": [
+            _safe_cell(c.get("name") or ""),
+            _safe_cell(str(c.get("phone") or "")),
+            _safe_cell(c.get("email") or ""),
+            _safe_cell(c.get("gstin") or ""),
+            _safe_cell(c.get("state") or ""),
+            _safe_cell(c.get("address") or ""),
+            round(float(c.get("credit_limit") or 0), 2),
+        ], "style": "data"})
+
+    _xl_multi_col(ws, _CLIENT_EXPORT_HDR, rows,
+                  right_cols={6}, num_cols={6})
+    _xl_col_widths(ws, [24, 14, 24, 18, 14, 36, 16])
+    wb.save(filepath)
