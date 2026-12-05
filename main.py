@@ -150,7 +150,7 @@ class App(ctk.CTk):
         self._start_alert_checker()
         self._auto_generate_recurring()
         self.after(2000, self._auto_backup_silent)
-        self.bind_all("<Control-b>", lambda _e: BarcodeScanDialog(self, self))
+        self._setup_shortcuts()
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -336,6 +336,54 @@ class App(ctk.CTk):
     def refresh_current(self):
         if self.current_page:
             self.current_page.refresh()
+
+    # ── Keyboard shortcuts ────────────────────────────────────────────────────
+
+    def _setup_shortcuts(self):
+        def _guard(fn):
+            """Skip shortcut when focus is in a text-entry widget."""
+            def _w(e):
+                w = e.widget
+                if isinstance(w, (ctk.CTkEntry, ctk.CTkTextbox)):
+                    return
+                cls = type(w).__name__.lower()
+                if "entry" in cls or "text" in cls:
+                    return
+                try:
+                    if w.winfo_class() in ("Entry", "Text"):
+                        return
+                except Exception:
+                    pass
+                fn(e)
+            return _w
+
+        self.bind_all("<Control-b>", lambda _e: BarcodeScanDialog(self, self))
+
+        for key, page in [
+            ("<Control-d>", "dashboard"),
+            ("<Control-i>", "invoices"),
+            ("<Control-p>", "pos"),
+            ("<Control-o>", "orders"),
+            ("<Control-e>", "expenses"),
+            ("<Control-comma>", "settings"),
+        ]:
+            self.bind_all(key, _guard(lambda _e, pg=page: self._show_page(pg)))
+
+        self.bind_all("<Control-k>",
+                      _guard(lambda _e: self.sidebar._search_entry.focus_set()))
+        self.bind_all("<Control-n>",
+                      _guard(lambda _e: self._shortcut_dispatch("_shortcut_new")))
+        self.bind_all("<Control-f>",
+                      _guard(lambda _e: self._shortcut_dispatch("_shortcut_find")))
+        self.bind_all("<F5>",
+                      _guard(lambda _e: self.refresh_current()))
+        self.bind_all("?",
+                      _guard(lambda _e: KeyboardHelpDialog(self)))
+
+    def _shortcut_dispatch(self, method_name):
+        page = self.pages.get(self._current_page_name)
+        if page and hasattr(page, method_name):
+            getattr(page, method_name)()
 
     def logout(self):
         self.destroy()
@@ -1898,6 +1946,69 @@ class InvoiceFormatDialog(ctk.CTkToplevel):
         self.destroy()
 
 
+# ── Keyboard Help Dialog ──────────────────────────────────────────────────────
+
+class KeyboardHelpDialog(ctk.CTkToplevel):
+    _SHORTCUTS = [
+        ("Navigation", [
+            ("Ctrl + D", "Dashboard"),
+            ("Ctrl + I", "Invoices"),
+            ("Ctrl + P", "POS Billing"),
+            ("Ctrl + O", "Orders"),
+            ("Ctrl + E", "Expenses"),
+            ("Ctrl + ,", "Settings"),
+            ("Ctrl + K", "Focus sidebar search"),
+        ]),
+        ("Page Actions", [
+            ("Ctrl + N", "New item (invoice / product / expense)"),
+            ("Ctrl + F", "Focus page search bar"),
+            ("Ctrl + B", "Barcode scanner"),
+            ("F5",       "Refresh current page"),
+        ]),
+        ("Help", [
+            ("?",        "Show this dialog"),
+        ]),
+    ]
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Keyboard Shortcuts")
+        self.geometry("520x460")
+        self.resizable(False, False)
+        self.grab_set()
+        self.after(10, self.lift)
+
+        ctk.CTkLabel(self, text="⌨  Keyboard Shortcuts",
+                     font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color="#e94560").pack(pady=(20, 2))
+        ctk.CTkLabel(self, text="Press Escape or ? to close",
+                     font=ctk.CTkFont(size=11), text_color="#95a5a6").pack()
+
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=20, pady=(10, 4))
+
+        for section, items in self._SHORTCUTS:
+            ctk.CTkLabel(scroll, text=section,
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color="#0d9488").pack(anchor="w", pady=(10, 2))
+            for key, desc in items:
+                row = ctk.CTkFrame(scroll, fg_color="#16213e", corner_radius=6)
+                row.pack(fill="x", pady=1)
+                ctk.CTkLabel(row, text=key, width=150,
+                             font=ctk.CTkFont(size=11, family="Courier New"),
+                             text_color="#f39c12", anchor="w"
+                             ).pack(side="left", padx=(12, 4), pady=5)
+                ctk.CTkLabel(row, text=desc,
+                             font=ctk.CTkFont(size=11),
+                             text_color="#ecf0f1", anchor="w"
+                             ).pack(side="left", padx=4, pady=5)
+
+        ctk.CTkButton(self, text="Close", width=100,
+                      command=self.destroy).pack(pady=(4, 16))
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("?",        lambda _e: self.destroy())
+
+
 # ── Dashboard Page ────────────────────────────────────────────────────────────
 
 class DashboardPage(BasePage):
@@ -3257,6 +3368,10 @@ class StockPage(BasePage):
     def _add_product_dialog(self):
         ProductDialog(self, self.app, None)
 
+    def _shortcut_new(self):
+        if self.app.current_user.get("role") == "admin":
+            self._add_product_dialog()
+
     def _edit_product_dialog(self, product_id):
         products = {p["id"]: p for p in db.get_all_products()}
         ProductDialog(self, self.app, products.get(product_id))
@@ -3422,6 +3537,10 @@ class ClientsPage(BasePage):
 
     def _add_client_dialog(self):
         ClientDialog(self, self.app, None)
+
+    def _shortcut_new(self):
+        if self.app.current_user.get("role") == "admin":
+            self._add_client_dialog()
 
     def _edit_client_dialog(self, client_id):
         clients = {c["id"]: c for c in db.get_all_clients()}
@@ -4384,6 +4503,7 @@ class InvoicesPage(BasePage):
                             width=220, height=30)
         srch.pack(side="left", padx=(12, 4))
         srch.bind("<KeyRelease>", lambda e: self._on_search())
+        self._search_entry = srch
 
         ctk.CTkButton(tb, text="✕", width=28, height=28, fg_color="transparent",
                       hover_color="#16213e",
@@ -4537,6 +4657,15 @@ class InvoicesPage(BasePage):
 
     def _new_invoice(self):
         InvoiceDialog(self, self.app)
+
+    def _shortcut_new(self):
+        role = self.app.current_user.get("role")
+        if role in ("admin", "staff"):
+            self._new_invoice()
+
+    def _shortcut_find(self):
+        if hasattr(self, "_search_entry"):
+            self._search_entry.focus_set()
 
     def _mark_sent(self, invoice_id):
         db.update_invoice_status(invoice_id, "Sent")
@@ -8532,6 +8661,7 @@ class ExpensesPage(BasePage):
                             width=220, height=30)
         srch.pack(side="left", padx=(12, 2))
         srch.bind("<KeyRelease>", lambda e: self._on_search())
+        self._search_entry = srch
         ctk.CTkButton(bar, text="✕", width=28, height=28, fg_color="transparent",
                       hover_color="#16213e",
                       command=self._clear_search).pack(side="left", padx=(0, 10))
@@ -8690,6 +8820,13 @@ class ExpensesPage(BasePage):
     def _clear_search(self):
         self._search = ""
         self.refresh()
+
+    def _shortcut_new(self):
+        ExpenseDialog(self, self.app)
+
+    def _shortcut_find(self):
+        if hasattr(self, "_search_entry"):
+            self._search_entry.focus_set()
 
     def _delete(self, je_id, desc):
         short = desc[:40] + "…" if len(desc) > 40 else desc
