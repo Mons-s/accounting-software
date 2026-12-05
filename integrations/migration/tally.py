@@ -15,9 +15,12 @@ from datetime import datetime
 from typing import Any
 
 try:
-    import defusedxml.ElementTree as ET  # pip install defusedxml
+    import defusedxml.ElementTree as ET
 except ImportError:
-    import xml.etree.ElementTree as ET  # fallback — only safe for trusted local files
+    raise ImportError(
+        "defusedxml is required for safe XML parsing. "
+        "Install it with: pip install defusedxml"
+    ) from None
 
 from integrations.migration import MigrationBase, MigrationResult, migration_registry
 
