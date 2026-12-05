@@ -142,6 +142,7 @@ class App(ctk.CTk):
         self.geometry("1280x800")
         self.minsize(1100, 700)
 
+        db.set_current_user(current_user)
         db.initialize_db()
         db.seed_demo_data()
 
@@ -288,7 +289,8 @@ class App(ctk.CTk):
                 "daily_closing": DailyClosingPage,
                 "branches":      BranchesPage,
                 "fin_year":      FinancialYearPage,
-                "settings": SettingsPage,
+                "settings":   SettingsPage,
+                "audit_log":  AuditLogPage,
             }
             try:
                 self.pages[name] = page_map[name](self.content_frame, self)
@@ -1359,6 +1361,7 @@ class Sidebar(ctk.CTkFrame):
         ("shifts",         "⇌  Shift Management"),
         ("branches",       "⊟  Branches"),
         ("settings",       "⚙  Settings"),
+        ("audit_log",      "🔒  Audit Log"),
     ]
 
     NAV_SECTIONS = [
@@ -1369,7 +1372,7 @@ class Sidebar(ctk.CTkFrame):
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
                      "cash_flow", "client_ledger", "aging", "gst_reports",
                      "bank_recon", "day_book", "daily_closing"]),
-        ("OTHER",   ["reminders", "alerts", "shifts", "branches", "settings"]),
+        ("OTHER",   ["reminders", "alerts", "shifts", "branches", "settings", "audit_log"]),
     ]
 
     def __init__(self, parent, on_navigate):
@@ -1944,6 +1947,68 @@ class InvoiceFormatDialog(ctk.CTkToplevel):
             "show_upi_qr":  bool(self._show_upi.get()),
         })
         self.destroy()
+
+
+# ── Invoice Cancellation Dialog ───────────────────────────────────────────────
+
+class InvoiceCancelDialog(ctk.CTkToplevel):
+    """Cancel a posted invoice with a mandatory reason. For Sent / Paid invoices."""
+
+    def __init__(self, parent, app, invoice_id: int, invoice_number: str, on_done=None):
+        super().__init__(parent)
+        self.app        = app
+        self.invoice_id = invoice_id
+        self.on_done    = on_done
+        self.title(f"Cancel Invoice {invoice_number}")
+        self.geometry("480x280")
+        self.resizable(False, False)
+        self.grab_set()
+        self.after(10, self.lift)
+
+        ctk.CTkLabel(self, text=f"Cancel Invoice  {invoice_number}",
+                     font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color="#e94560").pack(pady=(20, 4))
+        ctk.CTkLabel(self,
+                     text="Posted invoices cannot be deleted.\n"
+                          "Cancellation records the reason and preserves the audit trail.",
+                     font=ctk.CTkFont(size=11), text_color="#95a5a6",
+                     justify="center").pack(pady=(0, 12))
+
+        ctk.CTkLabel(self, text="Cancellation reason  (required):",
+                     font=ctk.CTkFont(size=11), anchor="w").pack(padx=24, anchor="w")
+        self._reason = ctk.CTkEntry(self, width=430, height=36,
+                                    placeholder_text="e.g. Duplicate invoice / Customer request / Error in amount")
+        self._reason.pack(padx=24, pady=(4, 0))
+        self._reason.focus_set()
+
+        self._err = ctk.CTkLabel(self, text="", text_color="#e74c3c",
+                                 font=ctk.CTkFont(size=11))
+        self._err.pack(pady=(4, 0))
+
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.pack(pady=16)
+        ctk.CTkButton(btns, text="Cancel Invoice", width=160,
+                      fg_color="#c0392b", hover_color="#e74c3c",
+                      command=self._do_cancel).pack(side="left", padx=8)
+        ctk.CTkButton(btns, text="Go Back", width=100,
+                      fg_color="#16213e", command=self.destroy).pack(side="left", padx=8)
+        self.bind("<Return>", lambda _e: self._do_cancel())
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+    def _do_cancel(self):
+        reason = self._reason.get().strip()
+        if not reason:
+            self._err.configure(text="A cancellation reason is required.")
+            self._reason.focus_set()
+            return
+        try:
+            db.cancel_invoice(self.invoice_id, reason, self.app.current_user)
+        except ValueError as exc:
+            self._err.configure(text=str(exc))
+            return
+        self.destroy()
+        if self.on_done:
+            self.on_done()
 
 
 # ── Keyboard Help Dialog ──────────────────────────────────────────────────────
@@ -4724,9 +4789,23 @@ class InvoicesPage(BasePage):
             messagebox.showerror("Export Error", str(e))
 
     def _delete(self, invoice_id, invoice_number):
-        if messagebox.askyesno("Confirm", f"Delete invoice {invoice_number}?"):
-            db.delete_invoice(invoice_id)
-            self.refresh()
+        try:
+            inv_row, _items, _firm = db.get_invoice_full(invoice_id)
+            status = inv_row["status"] if inv_row else "Draft"
+        except Exception:
+            status = "Draft"
+        if status not in ("Draft", "Cancelled"):
+            InvoiceCancelDialog(self, self.app, invoice_id, invoice_number,
+                                on_done=self.refresh)
+        else:
+            if messagebox.askyesno("Confirm Delete",
+                                   f"Permanently delete draft invoice {invoice_number}?"):
+                try:
+                    db.delete_invoice(invoice_id, self.app.current_user)
+                except ValueError as exc:
+                    messagebox.showerror("Cannot Delete", str(exc))
+                    return
+                self.refresh()
 
 
 # ── Recurring Invoices Dialogs ────────────────────────────────────────────────
@@ -7492,6 +7571,152 @@ class InvoiceDialog(ctk.CTkToplevel):
             )
         except Exception as e:
             messagebox.showerror("Print Error", f"Receipt not printed:\n{e}")
+
+
+# ── Audit Log Page ────────────────────────────────────────────────────────────
+
+class AuditLogPage(BasePage):
+    """Admin-only read-only view of the audit trail."""
+
+    _ACTION_COLORS = {
+        "LOGIN":             "#2ecc71",
+        "LOGIN_FAILED":      "#e74c3c",
+        "INVOICE_CREATED":   "#3498db",
+        "INVOICE_CANCELLED": "#f39c12",
+        "INVOICE_DELETED":   "#e74c3c",
+        "PAYMENT_RECEIVED":  "#2ecc71",
+        "EXPENSE_DELETED":   "#e74c3c",
+        "USER_CREATED":      "#9b59b6",
+        "USER_UPDATED":      "#9b59b6",
+        "USER_DELETED":      "#e74c3c",
+        "PASSWORD_CHANGED":  "#f39c12",
+    }
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._filter_user = ""
+        self._filter_action = ""
+        self._offset = 0
+        self._page_size = 50
+
+    def refresh(self):
+        for w in self.winfo_children():
+            w.destroy()
+        self._header("Audit Log", "Security and activity trail — read-only")
+
+        # ── Filter toolbar ────────────────────────────────────────────────────
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=24, pady=(0, 8))
+
+        ctk.CTkLabel(bar, text="User:", font=ctk.CTkFont(size=11),
+                     text_color="#95a5a6").pack(side="left")
+        self._user_var = ctk.StringVar(value=self._filter_user)
+        ue = ctk.CTkEntry(bar, textvariable=self._user_var, width=130, height=28,
+                          placeholder_text="all users")
+        ue.pack(side="left", padx=(4, 12))
+        ue.bind("<KeyRelease>", lambda _e: self._apply_filter())
+
+        ctk.CTkLabel(bar, text="Action:", font=ctk.CTkFont(size=11),
+                     text_color="#95a5a6").pack(side="left")
+        self._action_var = ctk.StringVar(value=self._filter_action)
+        ae = ctk.CTkEntry(bar, textvariable=self._action_var, width=160, height=28,
+                          placeholder_text="all actions")
+        ae.pack(side="left", padx=(4, 12))
+        ae.bind("<KeyRelease>", lambda _e: self._apply_filter())
+
+        ctk.CTkButton(bar, text="Clear", width=60, height=28,
+                      fg_color="#16213e", command=self._clear_filter
+                      ).pack(side="left", padx=4)
+
+        ctk.CTkLabel(bar, text="(read-only — entries cannot be deleted)",
+                     font=ctk.CTkFont(size=10), text_color="#4a4a6a",
+                     ).pack(side="right", padx=4)
+
+        # ── Log table ─────────────────────────────────────────────────────────
+        tbl = ctk.CTkFrame(self, fg_color="#16213e", corner_radius=12)
+        tbl.pack(fill="both", expand=True, padx=24, pady=(0, 24))
+
+        hdr = ctk.CTkFrame(tbl, fg_color="#0f3460", corner_radius=6)
+        hdr.pack(fill="x", padx=12, pady=(12, 2))
+        for col, w in [("Timestamp", 150), ("User", 110), ("Action", 190),
+                       ("Entity", 100), ("Details", 0)]:
+            ctk.CTkLabel(hdr, text=col, width=w or 1,
+                         font=ctk.CTkFont(size=11, weight="bold"),
+                         text_color="#95a5a6", anchor="w").pack(
+                side="left", padx=6, pady=6, expand=(w == 0), fill="x" if w == 0 else "none")
+
+        scroll = ctk.CTkScrollableFrame(tbl, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+        rows = db.get_audit_log(
+            limit=self._page_size, offset=self._offset,
+            username=self._filter_user, action_filter=self._filter_action,
+        )
+
+        if not rows:
+            ctk.CTkLabel(scroll, text="No log entries found.",
+                         text_color="#95a5a6").pack(pady=20)
+        else:
+            for entry in rows:
+                e = dict(entry)
+                action_color = self._ACTION_COLORS.get(e.get("action", ""), "#ecf0f1")
+                ts = str(e.get("timestamp", ""))[:19].replace("T", "  ")
+                row = ctk.CTkFrame(scroll, fg_color="#1a1a2e", corner_radius=4)
+                row.pack(fill="x", pady=1)
+                ctk.CTkLabel(row, text=ts, width=150,
+                             font=ctk.CTkFont(size=10, family="Courier New"),
+                             text_color="#7f8c8d", anchor="w"
+                             ).pack(side="left", padx=6, pady=4)
+                ctk.CTkLabel(row, text=(e.get("username") or "—")[:14], width=110,
+                             font=ctk.CTkFont(size=10),
+                             text_color="#ecf0f1", anchor="w"
+                             ).pack(side="left", padx=4)
+                ctk.CTkLabel(row, text=(e.get("action") or ""), width=190,
+                             font=ctk.CTkFont(size=10, weight="bold"),
+                             text_color=action_color, anchor="w"
+                             ).pack(side="left", padx=4)
+                entity_str = e.get("entity_type", "")
+                if e.get("entity_id"):
+                    entity_str += f" #{e['entity_id']}"
+                ctk.CTkLabel(row, text=entity_str[:18], width=100,
+                             font=ctk.CTkFont(size=10),
+                             text_color="#95a5a6", anchor="w"
+                             ).pack(side="left", padx=4)
+                ctk.CTkLabel(row, text=(e.get("details") or "")[:90],
+                             font=ctk.CTkFont(size=10),
+                             text_color="#bdc3c7", anchor="w"
+                             ).pack(side="left", padx=4, fill="x", expand=True)
+
+        # Pagination
+        nav = ctk.CTkFrame(tbl, fg_color="transparent")
+        nav.pack(fill="x", padx=12, pady=(0, 8))
+        if self._offset > 0:
+            ctk.CTkButton(nav, text="◀ Prev", width=80, height=26,
+                          fg_color="#0f3460",
+                          command=self._prev_page).pack(side="left", padx=4)
+        if len(rows) == self._page_size:
+            ctk.CTkButton(nav, text="Next ▶", width=80, height=26,
+                          fg_color="#0f3460",
+                          command=self._next_page).pack(side="right", padx=4)
+
+    def _apply_filter(self):
+        self._filter_user   = self._user_var.get().strip()
+        self._filter_action = self._action_var.get().strip()
+        self._offset = 0
+        self.refresh()
+
+    def _clear_filter(self):
+        self._filter_user = self._filter_action = ""
+        self._offset = 0
+        self.refresh()
+
+    def _prev_page(self):
+        self._offset = max(0, self._offset - self._page_size)
+        self.refresh()
+
+    def _next_page(self):
+        self._offset += self._page_size
+        self.refresh()
 
 
 # ── Settings Page ──────────────────────────────────────────────────────────────
@@ -20146,6 +20371,7 @@ class CashierApp(ctk.CTk):
         super().__init__()
         import db_connection
         self.current_user = user
+        db.set_current_user(user)
         self.title(f"POS — {user.get('full_name') or user.get('username', 'Cashier')}")
         self.geometry("900x650")
         self.minsize(760, 540)

@@ -9,6 +9,13 @@ from datetime import datetime, timedelta
 import db_connection
 import credential_store
 
+# Current authenticated user — set by App/CashierApp at startup; used by log_action()
+_current_user: dict | None = None
+
+def set_current_user(user: dict | None) -> None:
+    global _current_user
+    _current_user = user
+
 # When frozen, store user data in %LOCALAPPDATA%\Bivault\ (writable by the user).
 # C:\Program Files\ is read-only for normal users even when the installer ran as admin.
 if getattr(sys, "frozen", False):
@@ -1050,10 +1057,93 @@ def _migrate_db():
         except Exception:
             pass
 
+        # Audit log table
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "audit_log" not in tables:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now','localtime')),
+                    user_id     INTEGER,
+                    username    TEXT    NOT NULL DEFAULT '',
+                    action      TEXT    NOT NULL,
+                    entity_type TEXT    DEFAULT '',
+                    entity_id   INTEGER DEFAULT NULL,
+                    details     TEXT    DEFAULT ''
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp DESC)")
+
+        # cancel_reason column on invoices
+        inv_cols = {col[1] for col in conn.execute("PRAGMA table_info(invoices)").fetchall()}
+        if "cancel_reason" not in inv_cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN cancel_reason TEXT DEFAULT ''")
+
         conn.commit()
 
     _seed_ledger_accounts()
     _seed_default_admin()
+
+
+def log_action(action: str, entity_type: str = "", entity_id: int | None = None,
+               details: str = "", user: dict | None = None) -> None:
+    """Write one row to audit_log. Falls back to _current_user when user is None."""
+    u = user if user is not None else _current_user
+    uid = u.get("id") if u else None
+    uname = u.get("username", "") if u else "system"
+    try:
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO audit_log (user_id, username, action, entity_type, entity_id, details) "
+                "VALUES (?,?,?,?,?,?)",
+                (uid, uname, action, entity_type, entity_id, details),
+            )
+            conn.commit()
+            # Keep at most 20 000 rows; silently trim oldest
+            conn.execute(
+                "DELETE FROM audit_log WHERE id NOT IN "
+                "(SELECT id FROM audit_log ORDER BY id DESC LIMIT 20000)"
+            )
+            conn.commit()
+    except Exception:
+        pass  # audit failure must never break normal flow
+
+
+def get_audit_log(limit: int = 200, offset: int = 0,
+                  username: str = "", action_filter: str = "") -> list:
+    """Return audit log rows newest-first, with optional filters."""
+    clauses, params = [], []
+    if username:
+        clauses.append("username LIKE ?")
+        params.append(f"%{username}%")
+    if action_filter:
+        clauses.append("action LIKE ?")
+        params.append(f"%{action_filter}%")
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    with get_connection() as conn:
+        return conn.execute(
+            f"SELECT * FROM audit_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [limit, offset],
+        ).fetchall()
+
+
+def cancel_invoice(invoice_id: int, reason: str, user: dict | None = None) -> None:
+    """Mark invoice Cancelled with a mandatory reason. Logs the action."""
+    with get_connection() as conn:
+        inv = conn.execute(
+            "SELECT invoice_number, status FROM invoices WHERE id=?", (invoice_id,)
+        ).fetchone()
+        if not inv:
+            raise ValueError("Invoice not found")
+        if inv["status"] == "Cancelled":
+            raise ValueError("Invoice is already cancelled")
+        conn.execute(
+            "UPDATE invoices SET status='Cancelled', cancel_reason=? WHERE id=?",
+            (reason.strip(), invoice_id),
+        )
+        conn.commit()
+    log_action("INVOICE_CANCELLED", "invoice", invoice_id,
+               f"#{inv['invoice_number']} — {reason.strip()}", user)
 
 
 def _seed_ledger_accounts():
@@ -1200,11 +1290,14 @@ def authenticate_user(username: str, password: str):
 
     if row and _verify_password(password, row["password_hash"]):
         _login_attempts.pop(key, None)
-        return dict(row)
+        u = dict(row)
+        log_action("LOGIN", "user", u["id"], f"Login by {u['username']}", u)
+        return u
 
     # Record failure
     rec = _login_attempts.get(key)
     _login_attempts[key] = [(rec[0] + 1) if rec else 1, now]
+    log_action("LOGIN_FAILED", "user", details=f"Failed login attempt for '{username}'")
     return None
 
 
@@ -1223,6 +1316,7 @@ def create_user(username: str, full_name: str, password: str, role: str = "staff
                 (username.strip(), full_name.strip(), _hash_password(password), role),
             )
             conn.commit()
+        log_action("USER_CREATED", "user", details=f"User '{username}' ({role}) created")
         return True
     except Exception:
         return False
@@ -1235,6 +1329,8 @@ def update_user(user_id: int, username: str, full_name: str, role: str, is_activ
             (username.strip(), full_name.strip(), role, 1 if is_active else 0, user_id),
         )
         conn.commit()
+    log_action("USER_UPDATED", "user", user_id,
+               f"'{username}' role={role} active={is_active}")
 
 
 def change_password(user_id: int, new_password: str):
@@ -1244,12 +1340,16 @@ def change_password(user_id: int, new_password: str):
             (_hash_password(new_password), user_id),
         )
         conn.commit()
+    log_action("PASSWORD_CHANGED", "user", user_id)
 
 
 def delete_user(user_id: int):
     with get_connection() as conn:
+        row = conn.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
         conn.commit()
+    uname = row["username"] if row else str(user_id)
+    log_action("USER_DELETED", "user", user_id, f"User '{uname}' deleted")
 
 
 # ── Clients ──────────────────────────────────────────────────────────────────
@@ -2348,6 +2448,8 @@ def create_invoice(invoice_number, client_id, invoice_date, due_date,
         conn.commit()
     check_and_create_alerts()
     post_invoice_journal(inv_id)
+    log_action("INVOICE_CREATED", "invoice", inv_id,
+               f"#{invoice_number}  ₹{grand_total:,.2f}  status={status}")
     return inv_id
 
 
@@ -2357,11 +2459,22 @@ def update_invoice_status(invoice_id, status):
         conn.commit()
 
 
-def delete_invoice(invoice_id):
+def delete_invoice(invoice_id: int, user: dict | None = None) -> None:
+    """Hard-delete an invoice. Only Draft and Cancelled invoices may be deleted."""
     with get_connection() as conn:
+        inv = conn.execute(
+            "SELECT invoice_number, status FROM invoices WHERE id=?", (invoice_id,)
+        ).fetchone()
+        if inv and inv["status"] not in ("Draft", "Cancelled"):
+            raise ValueError(
+                f"Invoice {inv['invoice_number']} has status '{inv['status']}' and cannot be "
+                f"deleted. Cancel it first to create an audit trail."
+            )
+        inv_num = inv["invoice_number"] if inv else str(invoice_id)
         conn.execute("DELETE FROM invoice_items WHERE invoice_id=?", (invoice_id,))
         conn.execute("DELETE FROM invoices WHERE id=?", (invoice_id,))
         conn.commit()
+    log_action("INVOICE_DELETED", "invoice", invoice_id, f"#{inv_num} deleted", user)
 
 
 # ── Ledger / Double-Entry Accounting ─────────────────────────────────────────
@@ -2932,6 +3045,8 @@ def record_payment(invoice_id, amount, payment_date, payment_mode, reference="")
         update_invoice_status(inv_id_local, "Paid")
     else:
         update_invoice_status(inv_id_local, "Partially Paid")
+    log_action("PAYMENT_RECEIVED", "invoice", inv_id_local,
+               f"#{inv_number}  ₹{amount:,.2f}  via {payment_mode}")
 
 
 def get_invoice_outstanding(invoice_id):
@@ -3950,9 +4065,12 @@ def get_expense_entries(from_date=None, to_date=None, search=None):
 def delete_expense_entry(je_id):
     """Delete a journal entry and its lines (used for expenses)."""
     with get_connection() as conn:
+        je = conn.execute("SELECT narration FROM journal_entries WHERE id=?", (je_id,)).fetchone()
         conn.execute("DELETE FROM journal_entry_lines WHERE journal_id=?", (je_id,))
         conn.execute("DELETE FROM journal_entries WHERE id=?", (je_id,))
         conn.commit()
+    log_action("EXPENSE_DELETED", "journal_entry", je_id,
+               (je["narration"][:80] if je else str(je_id)))
 
 
 def get_expense_summary(from_date, to_date):
