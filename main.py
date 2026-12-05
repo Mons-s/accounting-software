@@ -2425,9 +2425,13 @@ class DashboardPage(BasePage):
                              text=f"Qty: {item['qty_sold']:g}  •  ₹{item['revenue']:,.0f}",
                              font=ctk.CTkFont(size=10), text_color="#38bdf8").pack(side="right", padx=10)
 
-        ctk.CTkLabel(f,
-                     text=f"📦  Stock value at cost: ₹{val['total_cost_value']:,.0f}  "
-                          f"|  At sale price: ₹{val['total_sale_value']:,.0f}",
+        is_admin = (self.app.current_user or {}).get("role") == "admin"
+        if is_admin:
+            stock_line = (f"📦  Stock value at cost: ₹{val['total_cost_value']:,.0f}  "
+                          f"|  At sale price: ₹{val['total_sale_value']:,.0f}")
+        else:
+            stock_line = f"📦  Stock value (sale price): ₹{val['total_sale_value']:,.0f}"
+        ctk.CTkLabel(f, text=stock_line,
                      font=ctk.CTkFont(size=11, weight="bold"),
                      text_color="#fbbf24").pack(padx=16, pady=(6, 10), anchor="w")
         return f
