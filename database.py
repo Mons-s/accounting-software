@@ -1009,6 +1009,11 @@ def _migrate_db():
                 )
             """)
 
+        # barcode column on products
+        prod_cols = {col[1] for col in conn.execute("PRAGMA table_info(products)").fetchall()}
+        if "barcode" not in prod_cols:
+            conn.execute("ALTER TABLE products ADD COLUMN barcode TEXT DEFAULT ''")
+
         # tier column on unit_conversions (3-tier unit system)
         if "unit_conversions" in tables:
             uc_cols = {col[1] for col in conn.execute("PRAGMA table_info(unit_conversions)").fetchall()}
@@ -1524,27 +1529,30 @@ def get_low_stock_products():
 
 def add_product(name, sku, description, unit_price, stock_quantity,
                 low_stock_threshold, unit="pcs", hsn_code="", gst_rate=18.0, cost_price=0.0,
-                category=""):
+                category="", barcode=""):
     with get_connection() as conn:
         conn.execute(
             """INSERT INTO products
-               (name,sku,description,unit_price,stock_quantity,low_stock_threshold,unit,hsn_code,gst_rate,cost_price,category)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+               (name,sku,description,unit_price,stock_quantity,low_stock_threshold,
+                unit,hsn_code,gst_rate,cost_price,category,barcode)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (name, sku, description, unit_price, stock_quantity,
-             low_stock_threshold, unit, hsn_code, gst_rate, cost_price, category),
+             low_stock_threshold, unit, hsn_code, gst_rate, cost_price, category, barcode),
         )
         conn.commit()
 
 
 def update_product(product_id, name, sku, description, unit_price, stock_quantity,
                    low_stock_threshold, unit, hsn_code="", gst_rate=18.0, cost_price=0.0,
-                   category=""):
+                   category="", barcode=""):
     with get_connection() as conn:
         conn.execute(
             """UPDATE products SET name=?,sku=?,description=?,unit_price=?,
-               stock_quantity=?,low_stock_threshold=?,unit=?,hsn_code=?,gst_rate=?,cost_price=?,category=? WHERE id=?""",
+               stock_quantity=?,low_stock_threshold=?,unit=?,hsn_code=?,gst_rate=?,
+               cost_price=?,category=?,barcode=? WHERE id=?""",
             (name, sku, description, unit_price, stock_quantity,
-             low_stock_threshold, unit, hsn_code, gst_rate, cost_price, category, product_id),
+             low_stock_threshold, unit, hsn_code, gst_rate, cost_price, category, barcode,
+             product_id),
         )
         conn.commit()
 
@@ -1702,6 +1710,33 @@ def deduct_batches_fefo(conn, product_id, qty_to_deduct):
         deductions.append((b["id"], take))
         remaining -= take
     return deductions
+
+
+def get_product_by_barcode(barcode):
+    """Return a product row matching the given barcode, SKU, or partial name. Returns None if not found."""
+    if not barcode:
+        return None
+    barcode = barcode.strip()
+    with get_connection() as conn:
+        # Exact barcode match first
+        row = conn.execute(
+            "SELECT * FROM products WHERE barcode=? AND barcode != '' LIMIT 1", (barcode,)
+        ).fetchone()
+        if row:
+            return dict(row)
+        # Exact SKU match
+        row = conn.execute(
+            "SELECT * FROM products WHERE UPPER(sku)=UPPER(?) LIMIT 1", (barcode,)
+        ).fetchone()
+        if row:
+            return dict(row)
+        # Partial name / SKU match
+        like = f"%{barcode}%"
+        row = conn.execute(
+            "SELECT * FROM products WHERE UPPER(name) LIKE UPPER(?) OR UPPER(sku) LIKE UPPER(?) LIMIT 1",
+            (like, like)
+        ).fetchone()
+        return dict(row) if row else None
 
 
 # ── Unit Conversions ──────────────────────────────────────────────────────────

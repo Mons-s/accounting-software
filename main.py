@@ -2430,12 +2430,8 @@ class BarcodeScanDialog(ctk.CTkToplevel):
         if not query:
             return
 
-        # Try product SKU first (exact, then partial)
-        products = db.get_all_products()
-        prod = next((p for p in products if p["sku"].upper() == query.upper()), None)
-        if not prod:
-            prod = next((p for p in products
-                         if query.upper() in p["sku"].upper() or query.upper() in p["name"].upper()), None)
+        # Try barcode / SKU / name
+        prod = db.get_product_by_barcode(query)
 
         if prod:
             self._show_product_result(dict(prod))
@@ -3134,6 +3130,7 @@ class ProductDialog(BaseDialog):
 
         self.name      = fld("Name *",               p.get("name", ""))
         self.sku       = fld("SKU *",                 p.get("sku", ""))
+        self.barcode   = fld("Barcode (EAN-13 / QR)", p.get("barcode", ""),  w=320)
         self.desc      = fld("Description",           p.get("description", ""))
         self.price     = fld("Sale Price (₹) *",      p.get("unit_price", "0"))
         self.cost      = fld("Cost Price (₹)",        p.get("cost_price", "0"))
@@ -3401,16 +3398,17 @@ class ProductDialog(BaseDialog):
         except ValueError as e:
             messagebox.showerror("Error", str(e))
             return
+        barcode = self.barcode.get().strip()
         if self.product:
             db.update_product(self.product["id"], name, sku, self.desc.get(),
                               price, stock, threshold, self.unit.get(),
                               self.hsn.get(), gst_rate, cost_price,
-                              self.category.get())
+                              self.category.get(), barcode)
             pid = self.product["id"]
         else:
             db.add_product(name, sku, self.desc.get(), price, stock, threshold,
                            self.unit.get(), self.hsn.get(), gst_rate, cost_price,
-                           self.category.get())
+                           self.category.get(), barcode)
             with db.get_connection() as _c:
                 pid = _c.execute("SELECT id FROM products WHERE sku=?", (sku,)).fetchone()[0]
 
@@ -6335,9 +6333,38 @@ class InvoiceDialog(ctk.CTkToplevel):
         # ── add item row ──────────────────────────────────────────────────────
         add_sec = ctk.CTkFrame(main, fg_color="#16213e", corner_radius=10)
         add_sec.pack(fill="x", padx=20, pady=(0, 10))
+
+        # Scan strip — barcode scanner or manual entry (F2 to focus)
+        scan_hdr = ctk.CTkFrame(add_sec, fg_color="transparent")
+        scan_hdr.pack(fill="x", padx=14, pady=(10, 0))
+        ctk.CTkLabel(scan_hdr, text="🔍  Barcode Scan",
+                     font=ctk.CTkFont(size=11, weight="bold"),
+                     text_color="#3498db").pack(side="left")
+        ctk.CTkLabel(scan_hdr, text="F2 to focus — scanner or type + Enter",
+                     text_color="#555", font=ctk.CTkFont(size=9)).pack(side="left", padx=8)
+        self._scan_feedback = ctk.CTkLabel(scan_hdr, text="",
+                                           font=ctk.CTkFont(size=10))
+        self._scan_feedback.pack(side="left", padx=8)
+
+        scan_row = ctk.CTkFrame(add_sec, fg_color="transparent")
+        scan_row.pack(fill="x", padx=14, pady=(2, 6))
+        self._scan_entry = ctk.CTkEntry(scan_row, placeholder_text="Scan or type barcode / SKU…",
+                                        width=320, height=30)
+        self._scan_entry.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(scan_row, text="Add (Enter)", width=90, height=30,
+                      fg_color="#1a4a8a", hover_color="#0f3460",
+                      font=ctk.CTkFont(size=10),
+                      command=self._on_barcode_scan).pack(side="left")
+        ctk.CTkFrame(add_sec, height=1, fg_color="#2d3748").pack(fill="x", padx=14, pady=(0, 6))
+
+        self._scan_entry.bind("<Return>",    lambda _e: self._on_barcode_scan())
+        self._scan_entry.bind("<KP_Enter>",  lambda _e: self._on_barcode_scan())
+        # F2 anywhere in the dialog focuses the scan entry
+        self.bind("<F2>", lambda _e: self._scan_entry.focus_set())
+
         ctk.CTkLabel(add_sec, text="Add Line Item",
                      font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color="#95a5a6").pack(padx=14, pady=(10, 4), anchor="w")
+                     text_color="#95a5a6").pack(padx=14, pady=(0, 4), anchor="w")
 
         add_row = ctk.CTkFrame(add_sec, fg_color="transparent")
         add_row.pack(fill="x", padx=14, pady=(0, 10))
@@ -6439,6 +6466,39 @@ class InvoiceDialog(ctk.CTkToplevel):
         self._auto_supply_type(self.client_var.get())
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    def _on_barcode_scan(self):
+        """Handle barcode scanner input or manual barcode entry."""
+        code = self._scan_entry.get().strip()
+        if not code:
+            return
+        p = db.get_product_by_barcode(code)
+        if not p:
+            self._scan_feedback.configure(text=f"✗ Not found: {code}", text_color="#e74c3c")
+            self._scan_entry.select_range(0, "end")
+            return
+
+        # Auto-select the product and add one unit immediately
+        pname = p["name"]
+        if pname in self.product_map:
+            self.add_product_var.set(pname)
+            self._on_product_select(pname)
+        else:
+            # Reload product map to pick up newly added products
+            self.product_map = {p2["name"]: p2 for p2 in db.get_all_products()}
+            self.add_product_var.set(pname)
+            self._on_product_select(pname)
+
+        # Set qty to 1 and add
+        self.add_qty.delete(0, "end")
+        self.add_qty.insert(0, "1")
+        self._add_item()
+
+        self._scan_feedback.configure(text=f"✓ Added: {pname}", text_color="#2ecc71")
+        self._scan_entry.delete(0, "end")
+        # Clear feedback after 2 s
+        self.after(2000, lambda: self._scan_feedback.configure(text=""))
+        self._scan_entry.focus_set()
 
     def _on_product_select(self, name):
         p = self.product_map.get(name)
