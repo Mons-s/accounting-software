@@ -1063,6 +1063,7 @@ def _seed_ledger_accounts():
         ("4003", "Rent",                 "Expense"),
         ("4004", "Utilities",            "Expense"),
         ("4005", "Other Expenses",       "Expense"),
+        ("4010", "Cost of Goods Sold",   "Expense"),
         ("5001", "Owner's Capital",      "Equity"),
         ("5002", "Retained Earnings",    "Equity"),
     ]
@@ -2382,25 +2383,43 @@ def get_account_transactions(account_id, from_date=None, to_date=None):
 
 
 def get_pl_report(from_date, to_date):
-    """Returns comprehensive P&L combining direct invoice/purchase data with ledger accounts."""
+    """P&L statement sourced exclusively from journal entries.
+
+    Revenue  = Credits to 3001 Sales account.
+    COGS     = Debits to 4010 Cost of Goods Sold account.
+    Other    = remaining Income/Expense journal-entry accounts.
+    Analytics (gross_sales, gst_collected, invoice_count) still read from
+    raw invoice rows since they are display stats, not financial figures.
+    """
     with get_connection() as conn:
-        inv = conn.execute("""
-            SELECT COALESCE(SUM(subtotal), 0)    AS net_sales,
-                   COALESCE(SUM(grand_total), 0) AS gross_sales,
-                   COALESCE(SUM(cgst_total + sgst_total + igst_total), 0) AS gst_collected,
-                   COUNT(*) AS invoice_count
+        # Analytics only — not used in profit calculation
+        inv_analytics = conn.execute("""
+            SELECT COALESCE(SUM(grand_total), 0)                              AS gross_sales,
+                   COALESCE(SUM(cgst_total + sgst_total + igst_total), 0)    AS gst_collected,
+                   COUNT(*)                                                   AS invoice_count
             FROM invoices
-            WHERE invoice_date BETWEEN ? AND ?
-              AND status NOT IN ('Cancelled')
+            WHERE invoice_date BETWEEN ? AND ? AND status NOT IN ('Cancelled')
         """, (from_date, to_date)).fetchone()
 
-        pur = conn.execute("""
-            SELECT COALESCE(SUM(subtotal), 0)    AS purchase_cost,
-                   COALESCE(SUM(grand_total), 0) AS purchase_total
-            FROM purchases
-            WHERE bill_date BETWEEN ? AND ?
+        # Revenue: credits to 3001 Sales (posted by post_invoice_journal)
+        sales_row = conn.execute("""
+            SELECT COALESCE(SUM(jl.credit) - SUM(jl.debit), 0) AS net_sales
+            FROM ledger_accounts la
+            JOIN journal_entry_lines jl ON la.id = jl.account_id
+            JOIN journal_entries je     ON jl.journal_id = je.id
+            WHERE la.code = '3001' AND je.entry_date BETWEEN ? AND ?
         """, (from_date, to_date)).fetchone()
 
+        # COGS: debits to 4010 Cost of Goods Sold (posted by post_invoice_journal)
+        cogs_row = conn.execute("""
+            SELECT COALESCE(SUM(jl.debit) - SUM(jl.credit), 0) AS cogs
+            FROM ledger_accounts la
+            JOIN journal_entry_lines jl ON la.id = jl.account_id
+            JOIN journal_entries je     ON jl.journal_id = je.id
+            WHERE la.code = '4010' AND je.entry_date BETWEEN ? AND ?
+        """, (from_date, to_date)).fetchone()
+
+        # Other income: Income accounts other than 3001 Sales
         other_income = conn.execute("""
             SELECT la.name,
                    COALESCE(SUM(jl.credit), 0) - COALESCE(SUM(jl.debit), 0) AS amount
@@ -2408,10 +2427,11 @@ def get_pl_report(from_date, to_date):
             LEFT JOIN journal_entry_lines jl ON la.id = jl.account_id
             LEFT JOIN journal_entries je ON jl.journal_id = je.id
                 AND je.entry_date BETWEEN ? AND ?
-            WHERE la.account_type = 'Income'
+            WHERE la.account_type = 'Income' AND la.code != '3001'
             GROUP BY la.id ORDER BY la.code
         """, (from_date, to_date)).fetchall()
 
+        # Operating expenses: Expense accounts other than 4010 COGS
         expenses = conn.execute("""
             SELECT la.name,
                    COALESCE(SUM(jl.debit), 0) - COALESCE(SUM(jl.credit), 0) AS amount
@@ -2419,24 +2439,24 @@ def get_pl_report(from_date, to_date):
             LEFT JOIN journal_entry_lines jl ON la.id = jl.account_id
             LEFT JOIN journal_entries je ON jl.journal_id = je.id
                 AND je.entry_date BETWEEN ? AND ?
-            WHERE la.account_type = 'Expense'
+            WHERE la.account_type = 'Expense' AND la.code != '4010'
             GROUP BY la.id ORDER BY la.code
         """, (from_date, to_date)).fetchall()
 
-    net_sales     = float(inv["net_sales"]     or 0)
-    gross_sales   = float(inv["gross_sales"]   or 0)
-    gst_collected = float(inv["gst_collected"] or 0)
-    invoice_count = int(  inv["invoice_count"] or 0)
-    purchase_cost = float(pur["purchase_cost"] or 0)
+    gross_sales   = float(inv_analytics["gross_sales"]   or 0)
+    gst_collected = float(inv_analytics["gst_collected"] or 0)
+    invoice_count = int(  inv_analytics["invoice_count"] or 0)
+    net_sales     = float(sales_row["net_sales"] or 0)
+    purchase_cost = float(cogs_row["cogs"]       or 0)
 
     other_income_rows = [(r["name"], float(r["amount"] or 0)) for r in other_income]
     expense_rows      = [(r["name"], float(r["amount"] or 0)) for r in expenses]
 
-    total_other_income        = sum(a for _, a in other_income_rows if a > 0)
-    total_operating_expenses  = sum(a for _, a in expense_rows      if a > 0)
+    total_other_income       = sum(a for _, a in other_income_rows if a > 0)
+    total_operating_expenses = sum(a for _, a in expense_rows      if a > 0)
 
-    gross_profit = net_sales - purchase_cost
-    net_profit   = gross_profit + total_other_income - total_operating_expenses
+    gross_profit = round(net_sales - purchase_cost, 2)
+    net_profit   = round(gross_profit + total_other_income - total_operating_expenses, 2)
     gross_margin = (gross_profit / net_sales * 100) if net_sales else 0.0
 
     return {
@@ -2453,9 +2473,9 @@ def get_pl_report(from_date, to_date):
         "total_operating_expenses": total_operating_expenses,
         "net_profit":               net_profit,
         # Legacy keys kept for export compatibility
-        "income":        other_income_rows,
-        "expenses":      expense_rows,
-        "total_income":  net_sales + total_other_income,
+        "income":         other_income_rows,
+        "expenses":       expense_rows,
+        "total_income":   net_sales + total_other_income,
         "total_expenses": purchase_cost + total_operating_expenses,
     }
 
@@ -2674,20 +2694,6 @@ def get_balance_sheet(as_of_date):
                 AND je.entry_date <= ?
         """, (as_of_date,)).fetchone()
 
-        # Revenue and cost from invoices/purchases (POS transactions not yet journal-posted)
-        inv_row = conn.execute("""
-            SELECT COALESCE(SUM(subtotal), 0) AS net_sales
-            FROM invoices
-            WHERE invoice_date <= ?
-              AND status NOT IN ('Cancelled')
-        """, (as_of_date,)).fetchone()
-
-        pur_row = conn.execute("""
-            SELECT COALESCE(SUM(subtotal), 0) AS purchase_cost
-            FROM purchases
-            WHERE bill_date <= ?
-        """, (as_of_date,)).fetchone()
-
     assets, liabilities, equity = [], [], []
     for r in rows:
         d = dict(r)
@@ -2702,10 +2708,10 @@ def get_balance_sheet(as_of_date):
             d["balance"] = -d["raw_balance"]         # credit-normal: negate
             equity.append(d)
 
-    ni_ledger    = float(dict(ni_row)["net_income"]   if ni_row  else 0)
-    ni_invoices  = float(dict(inv_row)["net_sales"]   if inv_row else 0)
-    ni_purchases = float(dict(pur_row)["purchase_cost"] if pur_row else 0)
-    net_income   = ni_ledger + ni_invoices - ni_purchases
+    # Net income exclusively from journal entries — no raw table hybrid.
+    # post_invoice_journal and save_purchase both auto-post, so this is the
+    # single source of truth for Income/Expense accounts.
+    net_income = float(dict(ni_row)["net_income"] if ni_row else 0)
 
     total_assets  = sum(d["balance"] for d in assets)
     total_liab    = sum(d["balance"] for d in liabilities)
@@ -2761,7 +2767,15 @@ def get_all_journal_entries(limit=200):
 
 
 def post_invoice_journal(invoice_id):
-    """Auto-post double-entry lines when an invoice is saved."""
+    """Auto-post double-entry lines when an invoice is saved.
+
+    Entries posted:
+      Dr Accounts Receivable  (grand_total)
+      Cr Sales                (subtotal)
+      Cr CGST/SGST/IGST Payable
+      Dr Cost of Goods Sold   (sum of cost_price × qty per product line)
+      Cr Inventory            (same amount — perpetual COGS recognition)
+    """
     with get_connection() as conn:
         inv = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
         if not inv:
@@ -2797,6 +2811,21 @@ def post_invoice_journal(invoice_id):
             igst = acct("2103")
             if igst and _f(inv["igst_total"]) > 0:
                 lines.append({"account_id": igst, "debit": 0.0, "credit": _f(inv["igst_total"])})
+
+        # COGS recognition: Dr Cost of Goods Sold / Cr Inventory (perpetual system)
+        cogs_items = conn.execute("""
+            SELECT ii.quantity, p.cost_price
+            FROM invoice_items ii
+            JOIN products p ON p.id = ii.product_id
+            WHERE ii.invoice_id = ? AND ii.product_id IS NOT NULL AND p.cost_price > 0
+        """, (invoice_id,)).fetchall()
+        cogs_total = round(sum(_f(r["quantity"]) * _f(r["cost_price"]) for r in cogs_items), 2)
+        if cogs_total > 0:
+            cogs_acct = acct("4010")
+            inv_acct  = acct("1004")
+            if cogs_acct and inv_acct:
+                lines.append({"account_id": cogs_acct, "debit": cogs_total,  "credit": 0.0})
+                lines.append({"account_id": inv_acct,  "debit": 0.0, "credit": cogs_total})
 
     add_journal_entry(inv["invoice_date"], narration, inv["invoice_number"], lines)
 
@@ -3025,12 +3054,12 @@ def save_purchase(vendor_id, bill_number, bill_date, due_date, items,
             r = conn.execute("SELECT id FROM ledger_accounts WHERE code=?", (code,)).fetchone()
             return r[0] if r else None
 
-        purch_acct = acct("4001")
+        inv_acct  = acct("1004")  # Inventory asset (perpetual system)
         cr_code = "1002" if payment_mode == "Cash" else ("1003" if payment_mode == "Bank" else "2001")
         cr_acct = acct(cr_code)
 
         narration = f"Purchase – {bill_number or 'No Bill#'} – {vendor_name}"
-        lines = [{"account_id": purch_acct, "debit": subtotal, "credit": 0.0}]
+        lines = [{"account_id": inv_acct, "debit": subtotal, "credit": 0.0}]
 
         if supply_type == "intra":
             if cgst_total > 0:
