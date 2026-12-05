@@ -99,3 +99,4 @@ from integrations.comms import whatsapp, sms, email_sender               # noqa:
 from integrations.payments import upi, gateway                            # noqa: E402, F401
 from integrations.gst import einvoice, ewaybill                          # noqa: E402, F401
 from integrations.export import excel                                     # noqa: E402, F401
+import integrations.migration                                             # noqa: E402, F401

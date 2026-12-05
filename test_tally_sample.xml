@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>List of Accounts</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+
+        <!-- ══ LEDGER MASTERS (Clients, Vendors, Chart of Accounts) ═══════════ -->
+
+        <!-- Sundry Debtor (Client) -->
+        <TALLYMESSAGE>
+          <LEDGER NAME="Ramesh Traders">
+            <PARENT>Sundry Debtors</PARENT>
+            <PARTYGSTIN>29AABCT1332L1ZY</PARTYGSTIN>
+            <STATENAME>Karnataka</STATENAME>
+            <EMAIL>ramesh@example.com</EMAIL>
+            <LEDPHONE>9876543210</LEDPHONE>
+            <ADDRESS.LIST>
+              <ADDRESS>12, MG Road</ADDRESS>
+              <ADDRESS>Bangalore - 560001</ADDRESS>
+            </ADDRESS.LIST>
+            <OPENINGBALANCE>50000.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <!-- Another Sundry Debtor -->
+        <TALLYMESSAGE>
+          <LEDGER NAME="Priya Enterprises">
+            <PARENT>Sundry Debtors</PARENT>
+            <PARTYGSTIN>27AAACR5055K1ZG</PARTYGSTIN>
+            <STATENAME>Maharashtra</STATENAME>
+            <EMAIL>priya@enterprises.in</EMAIL>
+            <LEDPHONE>9123456789</LEDPHONE>
+            <OPENINGBALANCE>25000.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <!-- Sundry Creditor (Vendor) -->
+        <TALLYMESSAGE>
+          <LEDGER NAME="Global Supplies Pvt Ltd">
+            <PARENT>Sundry Creditors</PARENT>
+            <PARTYGSTIN>07AABCG4321M1ZT</PARTYGSTIN>
+            <STATENAME>Delhi</STATENAME>
+            <EMAIL>supply@global.com</EMAIL>
+            <LEDPHONE>9000012345</LEDPHONE>
+            <ADDRESS.LIST>
+              <ADDRESS>45, Nehru Place</ADDRESS>
+              <ADDRESS>New Delhi - 110019</ADDRESS>
+            </ADDRESS.LIST>
+            <OPENINGBALANCE>-30000.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <!-- Another Sundry Creditor (Vendor) -->
+        <TALLYMESSAGE>
+          <LEDGER NAME="Star Components">
+            <PARENT>Sundry Creditors</PARENT>
+            <PARTYGSTIN>33AABCS1234N1ZK</PARTYGSTIN>
+            <STATENAME>Tamil Nadu</STATENAME>
+            <OPENINGBALANCE>-15000.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <!-- Non-party Ledger Accounts (Chart of Accounts) -->
+        <TALLYMESSAGE>
+          <LEDGER NAME="Office Rent Expense">
+            <PARENT>Indirect Expenses</PARENT>
+            <OPENINGBALANCE>0.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <LEDGER NAME="Commission Income">
+            <PARENT>Indirect Incomes</PARENT>
+            <OPENINGBALANCE>0.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <LEDGER NAME="Office Equipment">
+            <PARENT>Fixed Assets</PARENT>
+            <OPENINGBALANCE>120000.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <LEDGER NAME="Bank Loan">
+            <PARENT>Loans (Liability)</PARENT>
+            <OPENINGBALANCE>-200000.00</OPENINGBALANCE>
+          </LEDGER>
+        </TALLYMESSAGE>
+
+        <!-- ══ STOCK ITEMS (Products) ═════════════════════════════════════════ -->
+
+        <TALLYMESSAGE>
+          <STOCKITEM NAME="Wireless Mouse">
+            <PARENT>Electronics</PARENT>
+            <BASEUNITS>pcs</BASEUNITS>
+            <HSNCODE>84716060</HSNCODE>
+            <IGSTRATE>18</IGSTRATE>
+            <OPENINGRATE>450.00 /pcs</OPENINGRATE>
+          </STOCKITEM>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <STOCKITEM NAME="USB Keyboard">
+            <PARENT>Electronics</PARENT>
+            <BASEUNITS>pcs</BASEUNITS>
+            <HSNCODE>84716060</HSNCODE>
+            <IGSTRATE>18</IGSTRATE>
+            <OPENINGRATE>750.00 /pcs</OPENINGRATE>
+          </STOCKITEM>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <STOCKITEM NAME="A4 Paper Ream">
+            <PARENT>Stationery</PARENT>
+            <BASEUNITS>ream</BASEUNITS>
+            <HSNCODE>48025520</HSNCODE>
+            <IGSTRATE>12</IGSTRATE>
+            <OPENINGRATE>220.00 /ream</OPENINGRATE>
+          </STOCKITEM>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <STOCKITEM NAME="Stapler">
+            <PARENT>Stationery</PARENT>
+            <BASEUNITS>pcs</BASEUNITS>
+            <HSNCODE>83051000</HSNCODE>
+            <IGSTRATE>18</IGSTRATE>
+            <OPENINGRATE>120.00 /pcs</OPENINGRATE>
+          </STOCKITEM>
+        </TALLYMESSAGE>
+
+        <!-- ══ SALES VOUCHERS (Invoices) ══════════════════════════════════════ -->
+
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Sales" ACTION="Create">
+            <DATE>20241015</DATE>
+            <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+            <VOUCHERNUMBER>INV-2024-001</VOUCHERNUMBER>
+            <PARTYLEDGERNAME>Ramesh Traders</PARTYLEDGERNAME>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Ramesh Traders</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-59000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>IGST @18%</LEDGERNAME>
+              <AMOUNT>9000.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>Wireless Mouse</STOCKITEMNAME>
+              <BILLEDQTY>50 pcs</BILLEDQTY>
+              <RATE>1000.00 /pcs</RATE>
+              <AMOUNT>50000.00</AMOUNT>
+              <HSNCODE>84716060</HSNCODE>
+              <IGSTRATE>18</IGSTRATE>
+            </ALLINVENTORYENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Sales" ACTION="Create">
+            <DATE>20241020</DATE>
+            <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+            <VOUCHERNUMBER>INV-2024-002</VOUCHERNUMBER>
+            <PARTYLEDGERNAME>Priya Enterprises</PARTYLEDGERNAME>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Priya Enterprises</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-26400.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>CGST @9%</LEDGERNAME>
+              <AMOUNT>2160.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>SGST @9%</LEDGERNAME>
+              <AMOUNT>2160.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>USB Keyboard</STOCKITEMNAME>
+              <BILLEDQTY>24 pcs</BILLEDQTY>
+              <RATE>900.00 /pcs</RATE>
+              <AMOUNT>21600.00</AMOUNT>
+              <HSNCODE>84716060</HSNCODE>
+              <TAXRATE>18</TAXRATE>
+            </ALLINVENTORYENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>Stapler</STOCKITEMNAME>
+              <BILLEDQTY>20 pcs</BILLEDQTY>
+              <RATE>120.00 /pcs</RATE>
+              <AMOUNT>2400.00</AMOUNT>
+              <HSNCODE>83051000</HSNCODE>
+              <TAXRATE>18</TAXRATE>
+            </ALLINVENTORYENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+        <!-- ══ PURCHASE VOUCHERS (Bills) ══════════════════════════════════════ -->
+
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Purchase" ACTION="Create">
+            <DATE>20241005</DATE>
+            <VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>
+            <VOUCHERNUMBER>BILL-2024-101</VOUCHERNUMBER>
+            <PARTYLEDGERNAME>Global Supplies Pvt Ltd</PARTYLEDGERNAME>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Global Supplies Pvt Ltd</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>-29500.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>IGST @18%</LEDGERNAME>
+              <AMOUNT>4500.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>Wireless Mouse</STOCKITEMNAME>
+              <BILLEDQTY>100 pcs</BILLEDQTY>
+              <RATE>250.00 /pcs</RATE>
+              <AMOUNT>25000.00</AMOUNT>
+              <HSNCODE>84716060</HSNCODE>
+              <IGSTRATE>18</IGSTRATE>
+            </ALLINVENTORYENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+        <TALLYMESSAGE>
+          <VOUCHER VCHTYPE="Purchase" ACTION="Create">
+            <DATE>20241012</DATE>
+            <VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>
+            <VOUCHERNUMBER>BILL-2024-102</VOUCHERNUMBER>
+            <PARTYLEDGERNAME>Star Components</PARTYLEDGERNAME>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>Star Components</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>-16520.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>CGST @6%</LEDGERNAME>
+              <AMOUNT>720.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLLEDGERENTRIES.LIST>
+              <LEDGERNAME>SGST @6%</LEDGERNAME>
+              <AMOUNT>720.00</AMOUNT>
+            </ALLLEDGERENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>A4 Paper Ream</STOCKITEMNAME>
+              <BILLEDQTY>50 ream</BILLEDQTY>
+              <RATE>160.00 /ream</RATE>
+              <AMOUNT>8000.00</AMOUNT>
+              <HSNCODE>48025520</HSNCODE>
+              <TAXRATE>12</TAXRATE>
+            </ALLINVENTORYENTRIES.LIST>
+            <ALLINVENTORYENTRIES.LIST>
+              <STOCKITEMNAME>USB Keyboard</STOCKITEMNAME>
+              <BILLEDQTY>10 pcs</BILLEDQTY>
+              <RATE>600.00 /pcs</RATE>
+              <AMOUNT>6000.00</AMOUNT>
+              <HSNCODE>84716060</HSNCODE>
+              <TAXRATE>18</TAXRATE>
+            </ALLINVENTORYENTRIES.LIST>
+          </VOUCHER>
+        </TALLYMESSAGE>
+
+      </REQUESTDATA>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>
