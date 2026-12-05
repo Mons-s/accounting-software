@@ -3170,6 +3170,55 @@ class ProductDialog(BaseDialog):
         ctk.CTkComboBox(scroll, values=GST_RATES, variable=self.gst_rate_var,
                         width=200).pack(padx=24, anchor="w", pady=(2, 0))
 
+        # ── Unit Conversions section (Hardware module) ────────────────────────
+        _cfg = db.get_config()
+        _modules = _cfg.get("enabled_modules", [])
+        if "hardware_units" in _modules:
+            ctk.CTkFrame(scroll, height=1, fg_color="#2d3748").pack(fill="x", padx=20, pady=(16, 0))
+            uc_hdr = ctk.CTkFrame(scroll, fg_color="transparent")
+            uc_hdr.pack(fill="x", padx=20, pady=(6, 0))
+            ctk.CTkLabel(uc_hdr, text="Unit Conversions",
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color="#ecf0f1").pack(side="left")
+            ctk.CTkLabel(uc_hdr, text="e.g. 1 Box = 12 pcs", text_color="#95a5a6",
+                         font=ctk.CTkFont(size=10)).pack(side="left", padx=8)
+
+            self._uc_rows = []
+            self._uc_frame = ctk.CTkFrame(scroll, fg_color="#16213e", corner_radius=8)
+            self._uc_frame.pack(fill="x", padx=20, pady=(4, 0))
+
+            def _add_uc_row(unit_name="", factor="1", is_base=False):
+                row_f = ctk.CTkFrame(self._uc_frame, fg_color="transparent")
+                row_f.pack(fill="x", padx=8, pady=2)
+                u_var = ctk.StringVar(value=unit_name)
+                f_var = ctk.StringVar(value=str(factor))
+                b_var = ctk.BooleanVar(value=is_base)
+                ctk.CTkEntry(row_f, textvariable=u_var, width=120, height=28,
+                             placeholder_text="Unit name").pack(side="left", padx=(0, 4))
+                ctk.CTkLabel(row_f, text="= base ×", text_color="#95a5a6",
+                             font=ctk.CTkFont(size=10)).pack(side="left", padx=2)
+                ctk.CTkEntry(row_f, textvariable=f_var, width=70, height=28).pack(side="left", padx=4)
+                ctk.CTkCheckBox(row_f, text="Base unit", variable=b_var,
+                                font=ctk.CTkFont(size=10)).pack(side="left", padx=8)
+                entry = {"unit_var": u_var, "factor_var": f_var, "base_var": b_var, "frame": row_f}
+                self._uc_rows.append(entry)
+                ctk.CTkButton(row_f, text="✕", width=24, height=24,
+                              fg_color="#7f1f1f", hover_color="#c0392b",
+                              font=ctk.CTkFont(size=10),
+                              command=lambda e=entry: (e["frame"].destroy(), self._uc_rows.remove(e))
+                              ).pack(side="left", padx=2)
+
+            ctk.CTkButton(scroll, text="+ Add Unit", width=120, height=28,
+                          fg_color="#0f3460", hover_color="#1a4a8a",
+                          command=_add_uc_row).pack(anchor="w", padx=22, pady=(4, 0))
+
+            # Load existing conversions when editing
+            if self.product:
+                for uc in db.get_unit_conversions(self.product["id"]):
+                    _add_uc_row(uc["unit_name"], uc["conversion_factor"], bool(uc["is_base"]))
+        else:
+            self._uc_rows = []
+
         # ── Variants section ──────────────────────────────────────────────────
         ctk.CTkFrame(scroll, height=1, fg_color="#2d3748").pack(fill="x", padx=20, pady=(16, 0))
         hdr = ctk.CTkFrame(scroll, fg_color="transparent")
@@ -3346,6 +3395,21 @@ class ProductDialog(BaseDialog):
                 "price_override": pr,
             })
         db.save_product_variants(pid, variants)
+
+        # Save unit conversions (hardware module)
+        if hasattr(self, "_uc_rows") and self._uc_rows:
+            conversions = []
+            for r in self._uc_rows:
+                uname = r["unit_var"].get().strip()
+                if not uname:
+                    continue
+                try:
+                    factor = float(r["factor_var"].get() or 1)
+                except ValueError:
+                    factor = 1.0
+                conversions.append((uname, factor, r["base_var"].get()))
+            if conversions:
+                db.save_unit_conversions(pid, conversions)
 
         db.check_and_create_alerts()
         self.app.refresh_current()
@@ -6248,8 +6312,10 @@ class InvoiceDialog(ctk.CTkToplevel):
         ctk.CTkLabel(add_row, text="Unit:", text_color="#95a5a6",
                      font=ctk.CTkFont(size=11)).pack(side="left", padx=(6, 2))
         self.add_unit_var = ctk.StringVar(value="pcs")
-        ctk.CTkComboBox(add_row, values=UOM_LIST, variable=self.add_unit_var,
-                        width=72, height=32).pack(side="left", padx=(0, 4))
+        self._unit_combo = ctk.CTkComboBox(add_row, values=UOM_LIST, variable=self.add_unit_var,
+                                           width=100, height=32)
+        self._unit_combo.pack(side="left", padx=(0, 4))
+        self._unit_conversions = {}  # unit_name -> factor
 
         ctk.CTkLabel(add_row, text="GST%:", text_color="#95a5a6",
                      font=ctk.CTkFont(size=11)).pack(side="left", padx=(8, 2))
@@ -6331,7 +6397,26 @@ class InvoiceDialog(ctk.CTkToplevel):
         self.add_rate.delete(0, "end")
         self.add_rate.insert(0, str(p["unit_price"]))
         self.add_gst.set(str(int(p.get("gst_rate", 18))))
-        self.add_unit_var.set(p.get("unit", "pcs"))
+        base_unit = p.get("unit", "pcs")
+        self.add_unit_var.set(base_unit)
+        self._unit_conversions = {}
+        # Load unit conversions for hardware module
+        _cfg = db.get_config()
+        if "hardware_units" in _cfg.get("enabled_modules", []):
+            ucs = db.get_unit_conversions(p["id"])
+            if ucs:
+                unit_opts = []
+                for uc in ucs:
+                    self._unit_conversions[uc["unit_name"]] = uc["conversion_factor"]
+                    suffix = f" ({uc['conversion_factor']:g}×)" if not uc["is_base"] else " (base)"
+                    unit_opts.append(uc["unit_name"] + suffix)
+                self._unit_combo.configure(values=unit_opts)
+                base_uc = next((uc for uc in ucs if uc["is_base"]), None)
+                if base_uc:
+                    self.add_unit_var.set(base_uc["unit_name"] + " (base)")
+                return
+        self._unit_combo.configure(values=UOM_LIST)
+        self.add_unit_var.set(base_unit)
 
     def _auto_supply_type(self, client_name=None):
         client = self.client_map.get(client_name or self.client_var.get())
@@ -6381,11 +6466,24 @@ class InvoiceDialog(ctk.CTkToplevel):
         if variant_label:
             desc = f"{desc} [{variant_label}]"
 
+        # Apply unit conversion for hardware module
+        unit_raw = self.add_unit_var.get() or (p["unit"] if p else "pcs")
+        display_unit = unit_raw
+        final_qty = qty
+        # unit_raw may be "Box (12×)" — extract the base unit name before "("
+        unit_key = unit_raw.split(" (")[0] if " (" in unit_raw else unit_raw
+        if unit_key in self._unit_conversions:
+            factor = self._unit_conversions[unit_key]
+            if factor != 1.0:
+                final_qty = round(qty * factor, 4)
+                display_unit = p["unit"] if p else "pcs"
+                desc = f"{desc} [{qty:g} {unit_key}]"
+
         self.items.append({
             "description": desc,
             "hsn_code":    p["hsn_code"] if p else "",
-            "quantity":    qty,
-            "unit":        self.add_unit_var.get() or (p["unit"] if p else "pcs"),
+            "quantity":    final_qty,
+            "unit":        display_unit,
             "unit_price":  rate,
             "gst_rate":    gst_rate,
             "product_id":  p["id"] if p else None,

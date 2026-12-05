@@ -994,6 +994,25 @@ def _migrate_db():
                 )
             """)
 
+        # Unit Conversions (hardware module)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "unit_conversions" not in tables:
+            conn.execute("""
+                CREATE TABLE unit_conversions (
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id        INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    unit_name         TEXT    NOT NULL,
+                    conversion_factor REAL    NOT NULL DEFAULT 1.0,
+                    is_base           INTEGER NOT NULL DEFAULT 0,
+                    created_at        TEXT    DEFAULT (datetime('now'))
+                )
+            """)
+
+        # batch_id on invoice_items (pharmacy FEFO tracking)
+        ii_cols3 = {col[1] for col in conn.execute("PRAGMA table_info(invoice_items)").fetchall()}
+        if "batch_id" not in ii_cols3:
+            conn.execute("ALTER TABLE invoice_items ADD COLUMN batch_id INTEGER DEFAULT NULL")
+
         # One-time migration: encrypt any plaintext credentials left in firm_settings
         try:
             _cred_row = conn.execute(
@@ -1653,6 +1672,50 @@ def delete_batch(batch_id):
         conn.commit()
 
 
+def deduct_batches_fefo(conn, product_id, qty_to_deduct):
+    """Deduct qty from product_batches in FEFO order. Returns list of (batch_id, deducted)."""
+    batches = conn.execute("""
+        SELECT id, quantity, expiry_date FROM product_batches
+        WHERE product_id = ? AND quantity > 0
+        ORDER BY
+            CASE WHEN expiry_date = '' THEN 1 ELSE 0 END,
+            expiry_date ASC, id ASC
+    """, (product_id,)).fetchall()
+    deductions = []
+    remaining = qty_to_deduct
+    for b in batches:
+        if remaining <= 0:
+            break
+        take = min(b["quantity"], remaining)
+        new_qty = b["quantity"] - take
+        conn.execute("UPDATE product_batches SET quantity=? WHERE id=?", (new_qty, b["id"]))
+        deductions.append((b["id"], take))
+        remaining -= take
+    return deductions
+
+
+# ── Unit Conversions ──────────────────────────────────────────────────────────
+
+def get_unit_conversions(product_id):
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM unit_conversions WHERE product_id=? ORDER BY is_base DESC, unit_name",
+            (product_id,)
+        ).fetchall()
+
+
+def save_unit_conversions(product_id, conversions):
+    """Replace all unit conversions for a product. conversions: list of (unit_name, factor, is_base)."""
+    with get_connection() as conn:
+        conn.execute("DELETE FROM unit_conversions WHERE product_id=?", (product_id,))
+        for unit_name, factor, is_base in conversions:
+            conn.execute(
+                "INSERT INTO unit_conversions (product_id, unit_name, conversion_factor, is_base) VALUES (?,?,?,?)",
+                (product_id, unit_name, float(factor), 1 if is_base else 0),
+            )
+        conn.commit()
+
+
 # ── Orders ───────────────────────────────────────────────────────────────────
 
 def get_all_orders():
@@ -2192,6 +2255,13 @@ def create_invoice(invoice_number, client_id, invoice_date, due_date,
                     "UPDATE products SET stock_quantity = MAX(0, stock_quantity - ?) WHERE id=?",
                     (it["quantity"], pid),
                 )
+                # FEFO batch deduction when product has batches
+                has_batches = conn.execute(
+                    "SELECT 1 FROM product_batches WHERE product_id=? AND quantity>0 LIMIT 1",
+                    (pid,)
+                ).fetchone()
+                if has_batches:
+                    deduct_batches_fefo(conn, pid, it["quantity"])
 
         # Queue for cloud sync when we're running against local SQLite
         if not getattr(conn, "is_pg", False):
