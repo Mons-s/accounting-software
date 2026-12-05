@@ -6461,6 +6461,10 @@ class InvoiceDialog(ctk.CTkToplevel):
         ctk.CTkButton(btn_row, text="Save Draft", width=110,
                       fg_color="#2ecc71", hover_color="#27ae60", text_color="#000",
                       command=lambda: self._save(gen_pdf=False, status="Draft")).pack(side="right", padx=6)
+        ctk.CTkButton(btn_row, text="🖨 Print", width=110,
+                      fg_color="#0d9488", hover_color="#0a7a70",
+                      command=lambda: self._save(gen_pdf=False, status="Paid",
+                                                  print_thermal=True)).pack(side="right", padx=6)
 
         # detect supply type now that all widgets exist
         self._auto_supply_type(self.client_var.get())
@@ -6695,7 +6699,7 @@ class InvoiceDialog(ctk.CTkToplevel):
 
     # ── save ──────────────────────────────────────────────────────────────────
 
-    def _save(self, gen_pdf=False, status="Draft", open_whatsapp=False):
+    def _save(self, gen_pdf=False, status="Draft", open_whatsapp=False, print_thermal=False):
         invoice_number = self.inv_num.get().strip()
         client_name    = self.client_var.get().strip()
         inv_date       = self.inv_date.get().strip()
@@ -6753,6 +6757,14 @@ class InvoiceDialog(ctk.CTkToplevel):
             messagebox.showerror("Save Error", str(e))
             return
 
+        # Thermal receipt: explicit request or auto-print when enabled
+        import thermal_receipt as _tr_mod
+        _tr_cfg = _tr_mod.load_config()
+        if print_thermal or (
+            _tr_cfg.get("enabled") and _tr_cfg.get("auto_print") and status != "Draft"
+        ):
+            self._do_thermal_print(inv_id, invoice_number)
+
         if gen_pdf:
             inv, items, firm = db.get_invoice_full(inv_id)
             inv_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Invoices")
@@ -6779,6 +6791,43 @@ class InvoiceDialog(ctk.CTkToplevel):
             WhatsAppShareDialog(_parent, inv_id)
         else:
             self.destroy()
+
+    def _do_thermal_print(self, inv_id, invoice_number):
+        """Send a thermal receipt for the given invoice to the configured printer."""
+        import thermal_receipt as _tr
+        try:
+            inv, items, firm = db.get_invoice_full(inv_id)
+            inv   = dict(inv)
+            firm  = dict(firm) if firm else {}
+            items = [dict(i) for i in (items or [])]
+            receipt_items = [
+                {
+                    "description": it.get("description", ""),
+                    "quantity":    float(it.get("quantity", 1)),
+                    "unit_price":  float(it.get("unit_price", 0)),
+                    "gst_rate":    float(it.get("gst_rate", 0)),
+                }
+                for it in items
+            ]
+            subtotal    = float(inv.get("subtotal") or
+                                sum(it["quantity"] * it["unit_price"] for it in receipt_items))
+            gst_total   = float(inv.get("cgst_total", 0) + inv.get("sgst_total", 0)
+                                + inv.get("igst_total", 0))
+            grand_total = float(inv.get("grand_total") or subtotal + gst_total)
+            cashier = (getattr(self.app, "current_user", None) or {}).get("full_name") or \
+                      (getattr(self.app, "current_user", None) or {}).get("username") or "Staff"
+            _tr.print_receipt(
+                firm           = firm,
+                items          = receipt_items,
+                invoice_number = invoice_number,
+                invoice_date   = inv.get("invoice_date", ""),
+                cashier_name   = cashier,
+                subtotal       = round(subtotal, 2),
+                gst_total      = round(gst_total, 2),
+                grand_total    = round(grand_total, 2),
+            )
+        except Exception as e:
+            messagebox.showerror("Print Error", f"Receipt not printed:\n{e}")
 
 
 # ── Settings Page ──────────────────────────────────────────────────────────────
