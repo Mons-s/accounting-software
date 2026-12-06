@@ -21478,34 +21478,60 @@ class AIAssistantPage(BasePage):
             )
             ro_conn.row_factory = _sqlite3.Row
 
-            # SQLite authorizer constants
-            _SQLITE_OK     = 0
-            _SQLITE_DENY   = 1
-            _SQLITE_IGNORE = 2  # returns NULL for a column read
+            # SQLite authorizer action constants
+            _SQLITE_OK       = 0
+            _SQLITE_DENY     = 1
+            _SQLITE_IGNORE   = 2  # returns NULL for a column read
+            _SQLITE_READ     = 20
+            _SQLITE_SELECT   = 21
+            _SQLITE_FUNCTION = 31
 
-            # Tables non-admins must not query at all
-            _ADMIN_ONLY_TABLES = {"users", "audit_log"}
-            # Tables restricted to admin + accountant
+            # Allowlist: every table that exists in the BIVAULT schema.
+            # Anything not listed here is denied — protects against new
+            # tables (config, firm_settings, secrets) added in the future.
+            _KNOWN_TABLES = {
+                "clients", "products", "invoices", "invoice_items",
+                "purchases", "purchase_items", "payments_received",
+                "expenses", "ledger_accounts", "journal_entries",
+                "journal_entry_lines", "users", "recurring_invoices",
+                "sqlite_master", "sqlite_temp_master",  # SQLite schema tables
+            }
+            # Tables denied for non-admin regardless of role
+            _ADMIN_ONLY_TABLES = {"users", "audit_log", "config", "firm_settings"}
+            # Tables restricted to admin + accountant only
             _FINANCE_TABLES = {
                 "ledger_accounts", "journal_entries", "journal_entry_lines"
             }
-            # Columns silently suppressed for non-admins (NULL returned)
-            _SUPPRESSED_COLS = {("products", "cost_price")}
+            # Column names suppressed for non-admins regardless of which table
+            # they appear in (returns NULL — query still runs).
+            _SUPPRESSED_COL_NAMES = {"cost_price", "cost", "purchase_price", "margin"}
+            # Safe aggregate / scalar functions; everything else is denied
+            _ALLOWED_FUNCTIONS = {
+                "count", "sum", "avg", "min", "max", "total", "group_concat",
+                "upper", "lower", "trim", "ltrim", "rtrim", "length",
+                "substr", "instr", "replace", "printf", "format",
+                "abs", "round", "ceil", "floor", "mod",
+                "date", "time", "datetime", "strftime", "julianday", "unixepoch",
+                "coalesce", "ifnull", "nullif", "iif", "typeof",
+            }
 
             def _authorizer(action, arg1, arg2, _db, _trigger):
-                _SQLITE_READ   = 20
-                _SQLITE_SELECT = 21
                 if action == _SQLITE_SELECT:
                     return _SQLITE_OK
+                if action == _SQLITE_FUNCTION:
+                    return _SQLITE_OK if (arg1 or "").lower() in _ALLOWED_FUNCTIONS else _SQLITE_DENY
                 if action == _SQLITE_READ:
                     tbl = (arg1 or "").lower()
                     col = (arg2 or "").lower()
+                    # Deny any table not in the known schema (allowlist)
+                    if tbl and tbl not in _KNOWN_TABLES:
+                        return _SQLITE_DENY
                     if role != "admin":
                         if tbl in _ADMIN_ONLY_TABLES:
                             return _SQLITE_DENY
                         if role not in ("admin", "accountant") and tbl in _FINANCE_TABLES:
                             return _SQLITE_DENY
-                        if (tbl, col) in _SUPPRESSED_COLS:
+                        if col in _SUPPRESSED_COL_NAMES:
                             return _SQLITE_IGNORE   # column returns NULL, query continues
                     return _SQLITE_OK
                 # Deny every non-read operation (INSERT, UPDATE, DDL, etc.)
