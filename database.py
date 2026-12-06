@@ -1407,6 +1407,45 @@ def add_client_quick(name: str, phone: str) -> int:
         return new_id
 
 
+def get_client_by_name(name: str):
+    """Return the first client matching this name, or None."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM clients WHERE name = ? LIMIT 1", (name.strip(),)
+        ).fetchone()
+
+
+def create_client(name: str, phone: str = "", email: str = "", address: str = "",
+                  gst_number: str = "", state: str = "", client_type: str = "customer"):
+    """Migration alias: creates a client or vendor by name. client_type='vendor' creates a vendor."""
+    if client_type == "vendor":
+        # Check if vendor already exists
+        with get_connection() as conn:
+            existing = conn.execute(
+                "SELECT id FROM vendors WHERE name=? LIMIT 1", (name.strip(),)
+            ).fetchone()
+        if existing:
+            return existing["id"]
+        add_vendor(name=name, gstin=gst_number, phone=phone, email=email,
+                   address=address, state=state)
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT id FROM vendors WHERE name=? ORDER BY id DESC LIMIT 1", (name,)
+            ).fetchone()
+        return row["id"] if row else None
+    else:
+        existing = get_client_by_name(name)
+        if existing:
+            return existing["id"] if isinstance(existing, dict) else existing[0]
+        add_client(name=name, email=email, phone=phone, address=address,
+                   gstin=gst_number, state=state)
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT id FROM clients WHERE name=? ORDER BY id DESC LIMIT 1", (name,)
+            ).fetchone()
+        return row["id"] if row else None
+
+
 def add_client(name, email="", phone="", address="", gstin="", state="", credit_limit=0.0):
     with get_connection() as conn:
         conn.execute(
@@ -1614,6 +1653,36 @@ def get_godown_summary():
 
 
 # ── Products / Stock ──────────────────────────────────────────────────────────
+
+def get_product_by_name(name: str):
+    """Return the first product matching this name, or None."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM products WHERE name = ? LIMIT 1", (name.strip(),)
+        ).fetchone()
+
+
+def create_product(name: str, category: str = "", unit: str = "pcs",
+                   hsn_code: str = "", gst_rate: float = 18.0,
+                   cost_price: float = 0.0, sale_price: float = 0.0):
+    """Alias used by migration adapters. Deduplicates by name."""
+    existing = get_product_by_name(name)
+    if existing:
+        return existing["id"] if isinstance(existing, dict) else existing[0]
+    sku = "IMP-" + name[:8].upper().replace(" ", "")
+    add_product(
+        name=name, sku=sku, description=name,
+        unit_price=sale_price, stock_quantity=0,
+        low_stock_threshold=0, unit=unit,
+        hsn_code=hsn_code, gst_rate=gst_rate,
+        cost_price=cost_price, category=category,
+    )
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id FROM products WHERE name=? ORDER BY id DESC LIMIT 1", (name,)
+        ).fetchone()
+    return row["id"] if row else None
+
 
 def get_all_products():
     with get_connection() as conn:
@@ -2479,6 +2548,14 @@ def delete_invoice(invoice_id: int, user: dict | None = None) -> None:
 
 # ── Ledger / Double-Entry Accounting ─────────────────────────────────────────
 
+def get_ledger_by_name(name: str):
+    """Return the first ledger account matching this name, or None."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM ledger_accounts WHERE name = ? LIMIT 1", (name.strip(),)
+        ).fetchone()
+
+
 def get_all_accounts():
     with get_connection() as conn:
         return conn.execute(
@@ -2965,20 +3042,29 @@ def post_invoice_journal(invoice_id):
         def _f(v):
             return float(v) if v is not None else 0.0
 
+        # Credit Sales with net amount after discount (grand_total minus taxes),
+        # so Dr AR == Cr Sales + Cr GST even when a discount_pct is applied.
+        net_sales = round(
+            _f(inv["grand_total"])
+            - _f(inv["cgst_total"])
+            - _f(inv["sgst_total"])
+            - _f(inv["igst_total"]),
+            2,
+        )
         lines = [
             {"account_id": ar,    "debit": _f(inv["grand_total"]), "credit": 0.0},
-            {"account_id": sales, "debit": 0.0, "credit": _f(inv["subtotal"])},
+            {"account_id": sales, "debit": 0.0, "credit": net_sales},
         ]
         if inv["supply_type"] == "intra":
             cgst = acct("2101")
             sgst = acct("2102")
-            if cgst and _f(inv["cgst_total"]) > 0:
+            if cgst and _f(inv["cgst_total"]) != 0:
                 lines.append({"account_id": cgst, "debit": 0.0, "credit": _f(inv["cgst_total"])})
-            if sgst and _f(inv["sgst_total"]) > 0:
+            if sgst and _f(inv["sgst_total"]) != 0:
                 lines.append({"account_id": sgst, "debit": 0.0, "credit": _f(inv["sgst_total"])})
         else:
             igst = acct("2103")
-            if igst and _f(inv["igst_total"]) > 0:
+            if igst and _f(inv["igst_total"]) != 0:
                 lines.append({"account_id": igst, "debit": 0.0, "credit": _f(inv["igst_total"])})
 
         # COGS recognition: Dr Cost of Goods Sold / Cr Inventory (perpetual system)
