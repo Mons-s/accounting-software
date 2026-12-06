@@ -16,6 +16,10 @@ import json
 import csv
 import html
 import webbrowser
+try:
+    import anthropic as _anthropic_sdk
+except ImportError:
+    _anthropic_sdk = None
 import database as db
 import report_export as rex
 from hsn_codes import HSN_CODES, HSN_LIST, UOM_LIST
@@ -220,7 +224,7 @@ class App(ctk.CTk):
 
     _STAFF_PAGES = frozenset({"dashboard", "pos", "orders", "stock", "clients",
                               "invoices", "payments", "purchase_orders",
-                              "daily_closing", "alerts"})
+                              "daily_closing", "alerts", "ai_assistant"})
     _ACCOUNTANT_PAGES = frozenset({
         "dashboard", "stock", "stock_valuation",
         "invoices", "payments", "purchases", "purchase_orders", "vendor_ledger", "vendor_aging", "cdn", "tds",
@@ -230,7 +234,7 @@ class App(ctk.CTk):
         "trial_balance", "cash_flow", "client_ledger", "aging",
         "gst_reports", "bank_recon", "day_book",
         "reminders", "alerts", "daily_closing",
-        "fin_year",
+        "fin_year", "ai_assistant",
     })
 
     def _show_page(self, name):
@@ -291,6 +295,7 @@ class App(ctk.CTk):
                 "fin_year":      FinancialYearPage,
                 "settings":   SettingsPage,
                 "audit_log":  AuditLogPage,
+                "ai_assistant": AIAssistantPage,
             }
             try:
                 self.pages[name] = page_map[name](self.content_frame, self)
@@ -1362,6 +1367,7 @@ class Sidebar(ctk.CTkFrame):
         ("branches",       "⊟  Branches"),
         ("settings",       "⚙  Settings"),
         ("audit_log",      "🔒  Audit Log"),
+        ("ai_assistant",   "✦  AI Assistant"),
     ]
 
     NAV_SECTIONS = [
@@ -1372,7 +1378,7 @@ class Sidebar(ctk.CTkFrame):
         ("REPORTS", ["reports", "sales_summary", "item_movement", "balance_sheet", "trial_balance",
                      "cash_flow", "client_ledger", "aging", "gst_reports",
                      "bank_recon", "day_book", "daily_closing"]),
-        ("OTHER",   ["reminders", "alerts", "shifts", "branches", "settings", "audit_log"]),
+        ("OTHER",   ["reminders", "alerts", "shifts", "branches", "settings", "audit_log", "ai_assistant"]),
     ]
 
     def __init__(self, parent, on_navigate):
@@ -21247,6 +21253,387 @@ class CashierApp(ctk.CTk):
         except Exception as e:
             messagebox.showerror("Print Error",
                                  f"Receipt not printed:\n{e}", parent=self)
+
+
+# ── AI Assistant Page ─────────────────────────────────────────────────────────
+
+class AIAssistantPage(BasePage):
+    """Natural-language query assistant backed by Claude API."""
+
+    _MODEL = "claude-opus-5-5"
+    _MAX_HISTORY = 20       # message pairs kept in context
+    _MAX_ROWS    = 50       # SQL result rows shown
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self._history  = []   # [{role, content}]
+        self._client   = None
+        self._busy     = False
+        self._build()
+
+    # ── Layout ─────────────────────────────────────────────────────────────────
+
+    def _build(self):
+        self._header("AI Business Assistant",
+                     "Ask questions about your business data in plain English")
+
+        outer = ctk.CTkFrame(self, fg_color="transparent")
+        outer.pack(fill="both", expand=True, padx=24, pady=(12, 0))
+        outer.grid_rowconfigure(0, weight=1)
+        outer.grid_columnconfigure(0, weight=1)
+
+        self._chat_box = ctk.CTkTextbox(
+            outer,
+            font=ctk.CTkFont(family="Consolas", size=12),
+            fg_color=COLORS["card_bg"],
+            border_color=COLORS["border"],
+            border_width=1,
+            wrap="word",
+            state="disabled",
+            corner_radius=8,
+        )
+        self._chat_box.grid(row=0, column=0, sticky="nsew")
+
+        bar = ctk.CTkFrame(outer, fg_color="transparent")
+        bar.grid(row=1, column=0, sticky="ew", pady=(10, 16))
+        bar.grid_columnconfigure(0, weight=1)
+
+        self._input = ctk.CTkEntry(
+            bar,
+            placeholder_text="Ask anything: 'Sales this month?', 'Low stock items?'…",
+            height=40,
+            fg_color=COLORS["card_bg"],
+            border_color=COLORS["border"],
+            font=ctk.CTkFont(size=13),
+        )
+        self._input.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self._input.bind("<Return>", self._on_send)
+
+        self._send_btn = ctk.CTkButton(
+            bar, text="Ask", width=90, height=40,
+            fg_color=COLORS["accent"], hover_color=COLORS["accent_light"],
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self._on_send,
+        )
+        self._send_btn.grid(row=0, column=1)
+
+        self._clear_btn = ctk.CTkButton(
+            bar, text="Clear", width=70, height=40,
+            fg_color="transparent",
+            border_width=1, border_color=COLORS["border"],
+            text_color=COLORS["text_dim"],
+            hover_color=COLORS["sidebar_hover"],
+            font=ctk.CTkFont(size=12),
+            command=self._clear_chat,
+        )
+        self._clear_btn.grid(row=0, column=2, padx=(6, 0))
+
+    def refresh(self):
+        self._client = None   # re-read API key on each visit
+        cfg = db.get_config()
+        if not cfg.get("anthropic_api_key", "").strip():
+            if not self._history:
+                self._show_welcome()
+        else:
+            if not self._history:
+                self._show_ready()
+
+    # ── Welcome / API key setup ────────────────────────────────────────────────
+
+    def _show_welcome(self):
+        self._write_chat(
+            "Welcome to the AI Business Assistant!\n\n"
+            "To get started, enter your Anthropic API key below.\n"
+            "Get one at: https://console.anthropic.com/keys\n\n"
+            "Your key is stored only on this device (config.json).\n"
+        )
+        self._input.configure(placeholder_text="Paste your Anthropic API key here (sk-ant-…)")
+        self._send_btn.configure(text="Save Key", command=self._save_api_key)
+
+    def _show_ready(self):
+        self._input.configure(
+            placeholder_text="Ask anything: 'Sales this month?', 'Low stock items?'…"
+        )
+        self._send_btn.configure(text="Ask", command=self._on_send)
+        self._write_chat(
+            "Ready! Ask me about your business. Some examples:\n"
+            "  • What were total sales this month?\n"
+            "  • Which products have low stock?\n"
+            "  • Show me the top 5 clients by revenue\n"
+            "  • What invoices are overdue?\n"
+            "  • Compare this month's sales to last month\n"
+            "  • What is my total GST liability this quarter?\n"
+        )
+
+    def _save_api_key(self):
+        key = self._input.get().strip()
+        if not key.startswith("sk-ant-"):
+            self._append_sys("⚠  That doesn't look like a valid Anthropic API key (should start with sk-ant-).")
+            return
+        cfg = db.get_config()
+        cfg["anthropic_api_key"] = key
+        db.save_config(cfg)
+        self._input.delete(0, "end")
+        self._client = None
+        self._history = []
+        self._show_ready()
+        self._append_sys("✓  API key saved. You can now ask questions!")
+
+    # ── Sending / receiving ────────────────────────────────────────────────────
+
+    def _on_send(self, event=None):
+        if self._busy:
+            return
+        question = self._input.get().strip()
+        if not question:
+            return
+
+        if _anthropic_sdk is None:
+            self._append_sys("⚠  The 'anthropic' package is not installed. Run: pip install anthropic")
+            return
+
+        cfg = db.get_config()
+        api_key = cfg.get("anthropic_api_key", "").strip()
+        if not api_key:
+            self._show_welcome()
+            return
+
+        self._input.delete(0, "end")
+        self._append_user(question)
+        self._set_busy(True)
+
+        threading.Thread(
+            target=self._call_claude,
+            args=(api_key, question),
+            daemon=True,
+        ).start()
+
+    def _call_claude(self, api_key, question):
+        try:
+            if self._client is None:
+                self._client = _anthropic_sdk.Anthropic(api_key=api_key)
+
+            role = self.app.current_user.get("role", "staff")
+            system = self._build_system_prompt(role)
+
+            self._history.append({"role": "user", "content": question})
+            if len(self._history) > self._MAX_HISTORY:
+                self._history = self._history[-self._MAX_HISTORY:]
+
+            response = self._client.messages.create(
+                model=self._MODEL,
+                max_tokens=4096,
+                system=system,
+                messages=self._history,
+            )
+
+            answer = ""
+            for block in response.content:
+                if block.type == "text":
+                    answer = block.text
+                    break
+
+            self._history.append({"role": "assistant", "content": answer})
+            final = self._process_answer(answer, role)
+            self.after(0, lambda a=final: self._on_response(a))
+
+        except _anthropic_sdk.AuthenticationError:
+            self.after(0, lambda: self._on_error(
+                "Invalid API key. Clear the key in Settings and re-enter it."))
+        except _anthropic_sdk.RateLimitError:
+            self.after(0, lambda: self._on_error(
+                "Rate limit reached. Please wait a moment and try again."))
+        except Exception as exc:
+            self.after(0, lambda e=str(exc): self._on_error(e))
+
+    # ── SQL extraction & execution ─────────────────────────────────────────────
+
+    def _process_answer(self, text, role):
+        """Replace ```sql ... ``` blocks with live query results."""
+        def _run(match):
+            sql = match.group(1).strip()
+            return "[Query result]\n" + self._execute_sql(sql, role)
+        return re.sub(r'```sql\s*(.*?)\s*```', _run, text,
+                      flags=re.DOTALL | re.IGNORECASE)
+
+    def _execute_sql(self, sql, role):
+        upper = re.sub(r'\s+', ' ', sql.strip()).upper()
+
+        if not upper.lstrip().startswith("SELECT"):
+            return "⚠  Only SELECT queries are allowed."
+
+        # Belt-and-suspenders keyword check before the authorizer runs.
+        for kw in ("INSERT", "UPDATE", "DELETE", "DROP", "ALTER",
+                   "CREATE", "ATTACH", "PRAGMA"):
+            if re.search(r'\b' + kw + r'\b', upper):
+                return f"⚠  Forbidden keyword in query: {kw}"
+
+        try:
+            import sqlite3 as _sqlite3
+
+            # Open a dedicated read-only connection so the authorizer cannot
+            # affect the app's shared connection pool.
+            ro_conn = _sqlite3.connect(
+                f"file:{db_connection.DB_PATH}?mode=ro", uri=True
+            )
+            ro_conn.row_factory = _sqlite3.Row
+
+            # SQLite authorizer constants
+            _SQLITE_OK     = 0
+            _SQLITE_DENY   = 1
+            _SQLITE_IGNORE = 2  # returns NULL for a column read
+
+            # Tables non-admins must not query at all
+            _ADMIN_ONLY_TABLES = {"users", "audit_log"}
+            # Tables restricted to admin + accountant
+            _FINANCE_TABLES = {
+                "ledger_accounts", "journal_entries", "journal_entry_lines"
+            }
+            # Columns silently suppressed for non-admins (NULL returned)
+            _SUPPRESSED_COLS = {("products", "cost_price")}
+
+            def _authorizer(action, arg1, arg2, _db, _trigger):
+                _SQLITE_READ   = 20
+                _SQLITE_SELECT = 21
+                if action == _SQLITE_SELECT:
+                    return _SQLITE_OK
+                if action == _SQLITE_READ:
+                    tbl = (arg1 or "").lower()
+                    col = (arg2 or "").lower()
+                    if role != "admin":
+                        if tbl in _ADMIN_ONLY_TABLES:
+                            return _SQLITE_DENY
+                        if role not in ("admin", "accountant") and tbl in _FINANCE_TABLES:
+                            return _SQLITE_DENY
+                        if (tbl, col) in _SUPPRESSED_COLS:
+                            return _SQLITE_IGNORE   # column returns NULL, query continues
+                    return _SQLITE_OK
+                # Deny every non-read operation (INSERT, UPDATE, DDL, etc.)
+                return _SQLITE_DENY
+
+            ro_conn.set_authorizer(_authorizer)
+
+            try:
+                cur = ro_conn.execute(sql)
+                rows = cur.fetchmany(self._MAX_ROWS)
+                cols = [d[0] for d in cur.description] if cur.description else []
+            finally:
+                ro_conn.close()
+
+            if not rows:
+                return "(No results)"
+
+            col_w = [
+                max(len(str(c)), max((len(str(r[i] or "")) for r in rows), default=0))
+                for i, c in enumerate(cols)
+            ]
+            sep    = "-+-".join("-" * w for w in col_w)
+            header = " | ".join(str(c).ljust(col_w[i]) for i, c in enumerate(cols))
+            lines  = [header, sep]
+            for row in rows:
+                lines.append(" | ".join(
+                    str(v if v is not None else "—").ljust(col_w[i])
+                    for i, v in enumerate(row)
+                ))
+            if len(rows) == self._MAX_ROWS:
+                lines.append(f"(showing first {self._MAX_ROWS} rows)")
+            return "\n".join(lines)
+        except Exception as exc:
+            return f"⚠  Query error: {exc}"
+
+    # ── Chat display helpers ───────────────────────────────────────────────────
+
+    def _write_chat(self, text):
+        """Replace entire chat content (used for welcome/ready screens)."""
+        self._chat_box.configure(state="normal")
+        self._chat_box.delete("1.0", "end")
+        self._chat_box.insert("end", text)
+        self._chat_box.configure(state="disabled")
+
+    def _append_user(self, text):
+        self._chat_box.configure(state="normal")
+        self._chat_box.insert("end", f"\n\nYou:\n{text}\n")
+        self._chat_box.see("end")
+        self._chat_box.configure(state="disabled")
+
+    def _append_assistant(self, text):
+        self._chat_box.configure(state="normal")
+        self._chat_box.insert("end", f"\n\nAssistant:\n{text}\n")
+        self._chat_box.see("end")
+        self._chat_box.configure(state="disabled")
+
+    def _append_sys(self, text):
+        self._chat_box.configure(state="normal")
+        self._chat_box.insert("end", f"\n{text}\n")
+        self._chat_box.see("end")
+        self._chat_box.configure(state="disabled")
+
+    def _on_response(self, text):
+        self._append_assistant(text)
+        self._set_busy(False)
+
+    def _on_error(self, msg):
+        self._append_sys(f"⚠  Error: {msg}")
+        self._set_busy(False)
+
+    def _set_busy(self, busy):
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        self._send_btn.configure(state=state, text="…" if busy else "Ask")
+        self._input.configure(state=state)
+
+    def _clear_chat(self):
+        self._history = []
+        cfg = db.get_config()
+        if cfg.get("anthropic_api_key", "").strip():
+            self._show_ready()
+        else:
+            self._show_welcome()
+
+    # ── System prompt ──────────────────────────────────────────────────────────
+
+    def _build_system_prompt(self, role):
+        today = datetime.today().strftime("%Y-%m-%d")
+        role_ctx = {
+            "admin":      "You are assisting an admin user. You may query cost_price.",
+            "accountant": "You are assisting an accountant. Do NOT include cost_price.",
+        }.get(role, "You are assisting a cashier/staff user. Do NOT query cost_price or ledger account details.")
+
+        return f"""You are an AI business assistant for BIVAULT, an Indian GST-compliant accounting and stock management desktop application.
+
+Today's date: {today}
+{role_ctx}
+
+DATABASE SCHEMA (SQLite):
+• clients(id, name, email, phone, gstin, state, loyalty_points, created_at)
+• products(id, name, sku, unit_price, stock_quantity, low_stock_threshold, unit, hsn_code, gst_rate, created_at)
+• invoices(id, invoice_number, client_id, invoice_date, due_date, supply_type,
+           subtotal, cgst_total, sgst_total, igst_total, grand_total,
+           discount_pct, discount_amt, status, notes, created_at)
+  — status values: 'Draft', 'Sent', 'Paid', 'Partially Paid', 'Cancelled'
+• invoice_items(id, invoice_id, description, quantity, unit_price, gst_rate,
+                taxable_value, cgst_amt, sgst_amt, igst_amt, total_amt)
+• purchases(id, vendor_id, bill_number, bill_date, due_date,
+            subtotal, cgst_total, sgst_total, igst_total, grand_total,
+            payment_mode, status, created_at)
+• purchase_items(id, purchase_id, description, quantity, unit_price, gst_rate, total_amt)
+• payments_received(id, invoice_id, amount, payment_date, payment_mode)
+• expenses(id, category, description, amount, expense_date, created_at)
+• ledger_accounts(id, code, name, account_type, is_system)
+  — Key codes: 1001=Accounts Receivable, 2001=Accounts Payable,
+    4001=Sales Revenue, 5001=Cost of Goods Sold,
+    2101=CGST Payable, 2102=SGST Payable, 2103=IGST Payable
+• journal_entries(id, entry_date, narration, reference, created_at)
+• journal_entry_lines(id, journal_id, account_id, debit, credit)
+
+INSTRUCTIONS:
+1. For data questions, write exactly ONE SQL SELECT query between ```sql and ``` markers.
+2. NEVER use INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, ATTACH, or PRAGMA — SELECT only.
+3. Always exclude 'Cancelled' invoices from revenue/sales totals unless the user specifically asks.
+4. After the SQL block, give a 1-2 sentence plain-language interpretation of what the results show.
+5. For pure factual questions (no data needed), answer directly without any SQL block.
+6. Format monetary values with ₹ prefix and Indian number grouping (e.g. ₹1,23,456.78).
+7. Use COALESCE and ROUND where appropriate to handle NULL values and tidy decimals."""
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
