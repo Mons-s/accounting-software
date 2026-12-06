@@ -21490,17 +21490,45 @@ class AIAssistantPage(BasePage):
             # Anything not listed here is denied — protects against new
             # tables (config, firm_settings, secrets) added in the future.
             _KNOWN_TABLES = {
-                "clients", "products", "invoices", "invoice_items",
-                "purchases", "purchase_items", "payments_received",
-                "expenses", "ledger_accounts", "journal_entries",
-                "journal_entry_lines", "users", "recurring_invoices",
-                "sqlite_master", "sqlite_temp_master",  # SQLite schema tables
+                # Core sales & purchases
+                "clients", "invoices", "invoice_items",
+                "credit_debit_notes", "orders", "order_items",
+                "recurring_invoices", "recurring_invoice_items",
+                "payment_reminders",
+                "purchases", "purchase_items",
+                "purchase_orders", "purchase_order_items",
+                "vendors",
+                # Payments & receipts
+                "advance_payments", "cheques",
+                "bank_statement_lines",
+                # Inventory & products
+                "products", "product_variants", "product_attributes",
+                "product_batches", "stock_alerts", "stock_transfers",
+                "godowns", "godown_stock",
+                # Accounting
+                "ledger_accounts", "journal_entries", "journal_entry_lines",
+                "tds_entries",
+                # Fixed assets
+                "fixed_assets", "asset_depreciation",
+                # HR & payroll
+                "employees", "shifts", "payroll_months",
+                # Settings & reference
+                "branches", "financial_years", "firm_settings",
+                "cdn_items",
+                # Auth
+                "users",
+                # SQLite internals
+                "sqlite_master", "sqlite_temp_master", "sqlite_sequence",
             }
             # Tables denied for non-admin regardless of role
-            _ADMIN_ONLY_TABLES = {"users", "audit_log", "config", "firm_settings"}
+            _ADMIN_ONLY_TABLES = {
+                "users", "audit_log", "config", "firm_settings",
+                "employees", "payroll_months", "shifts",  # HR/salary data
+            }
             # Tables restricted to admin + accountant only
             _FINANCE_TABLES = {
-                "ledger_accounts", "journal_entries", "journal_entry_lines"
+                "ledger_accounts", "journal_entries", "journal_entry_lines",
+                "tds_entries", "asset_depreciation", "fixed_assets",
             }
             # Column names suppressed for non-admins regardless of which table
             # they appear in (returns NULL — query still runs).
