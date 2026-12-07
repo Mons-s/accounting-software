@@ -35,6 +35,8 @@ export default defineConfig({
       '/credit-notes':       proxy(false),
       '/financial-years':    proxy(false),
       '/accounting':         proxy(),
+      '/tds':                proxy(false),
+      '/tally-import':       proxy(false),
       '/update':             proxy(false),
       '/license':   proxy(false),
       '/health':    proxy(false),

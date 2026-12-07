@@ -27,6 +27,10 @@ class FYIn(BaseModel):
 
 async def check_fy_not_locked(db: AsyncSession, org_id: str, doc_date: str) -> None:
     """Raise 422 if the financial year covering doc_date is locked."""
+    try:
+        _date.fromisoformat(doc_date)
+    except ValueError:
+        raise HTTPException(422, f"Invalid date {doc_date!r}. Expected YYYY-MM-DD.")
     fy = (await db.execute(
         select(FinancialYear).where(
             FinancialYear.org_id == org_id,

@@ -26,6 +26,7 @@ from api.models.payments import (
 from api.models.inventory import Stock, StockMovement, StockTransfer
 from api.models.accounting import JournalEntry, JournalEntryLine, BankStatementLine
 from api.models.expenses import Expense
+from api.models.tds import TDSEntry
 from api.models.sync import SyncDevice, SyncLog
 
 __all__ = [
@@ -38,5 +39,6 @@ __all__ = [
     "Stock", "StockMovement", "StockTransfer",
     "JournalEntry", "JournalEntryLine", "BankStatementLine",
     "Expense",
+    "TDSEntry",
     "SyncDevice", "SyncLog",
 ]

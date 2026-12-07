@@ -31,6 +31,8 @@ from api.routers import expenses as expenses_router
 from api.routers import credit_notes as credit_notes_router
 from api.routers import financial_year as financial_year_router
 from api.routers import accounting as accounting_router
+from api.routers import tds as tds_router
+from api.routers import tally_import as tally_import_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
 from core.updater import start_background_check
@@ -88,6 +90,8 @@ app.include_router(expenses_router.router)
 app.include_router(credit_notes_router.router)
 app.include_router(financial_year_router.router)
 app.include_router(accounting_router.router)
+app.include_router(tds_router.router)
+app.include_router(tally_import_router.router)
 
 
 @app.get("/health", tags=["meta"])
