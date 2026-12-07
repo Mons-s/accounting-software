@@ -43,51 +43,55 @@ if not getattr(sys, "frozen", False):
 # Set to False to disable reporting (e.g. for on-premise clients who opt out).
 TELEMETRY_ENABLED = os.environ.get("BIVAULT_TELEMETRY", "1") == "1"
 
-# ── PII scrubber ──────────────────────────────────────────────────────────────
+# ── PII scrubber (allowlist approach) ────────────────────────────────────────
+# We drop everything that could contain data values and keep only structural
+# information (file paths, line numbers, function names, exception types).
+# An allowlist is safer than a denylist: new columns or variable names
+# cannot accidentally leak through.
 
-# Table/column names whose values must never leave the device.
-_PII_TABLES = {
-    "clients", "vendors", "products", "invoice_items",
-    "purchase_items", "users", "organisations",
-}
-_PII_KEYS = {
-    "name", "phone", "email", "address", "gstin", "pan",
-    "password", "token", "secret", "cost_price", "unit_price",
-    "grand_total", "amount",
-}
+# Breadcrumb categories that carry no user data and are safe to keep.
+_SAFE_CRUMB_CATEGORIES = {"navigation", "ui.click", "lifecycle"}
 
 
 def _scrub_event(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     """
-    Sentry before_send hook — strip PII from the event before it leaves the device.
-    Returns None to drop the event entirely if it contains a SQL query with PII table names.
+    Sentry before_send hook — allowlist scrubber.
+
+    Keeps: exception type, file path, function name, line number.
+    Drops: all local variables, exception messages, breadcrumb data/messages,
+           request body/headers/cookies/query_string/env, URL query params.
     """
-    # Drop events that contain raw SQL touching PII tables
-    exc_values = event.get("exception", {}).get("values", [])
-    for exc in exc_values:
+    # ── Exception values ──────────────────────────────────────────────────────
+    for exc in event.get("exception", {}).get("values", []):
+        # Keep the exception TYPE (e.g. "ValueError") but drop the message,
+        # which may contain SQL fragments or customer data.
+        exc["value"] = exc.get("type", "Error")
+
         for frame in exc.get("stacktrace", {}).get("frames", []):
-            ctx_vars = frame.get("vars", {})
-            for key in list(ctx_vars):
-                if key.lower() in _PII_KEYS:
-                    ctx_vars[key] = "[Scrubbed]"
-            # Scrub SQL strings referencing PII tables
-            if "sql" in ctx_vars:
-                sql = str(ctx_vars["sql"]).lower()
-                if any(t in sql for t in _PII_TABLES):
-                    ctx_vars["sql"] = "[Scrubbed — contained PII table]"
+            # Drop ALL local variables — an allowlist of safe names is not
+            # feasible because new variables can appear in future code.
+            frame["vars"] = {}
 
-    # Scrub breadcrumbs
+    # ── Breadcrumbs ───────────────────────────────────────────────────────────
+    scrubbed_crumbs = []
     for crumb in event.get("breadcrumbs", {}).get("values", []):
-        data = crumb.get("data", {})
-        for key in list(data):
-            if key.lower() in _PII_KEYS:
-                data[key] = "[Scrubbed]"
+        category = crumb.get("category", "")
+        # Drop SQL query breadcrumbs and anything with unknown category
+        if category not in _SAFE_CRUMB_CATEGORIES:
+            continue
+        # Keep category + level only; drop message and data payload
+        scrubbed_crumbs.append({"category": category, "level": crumb.get("level", "info")})
+    if "breadcrumbs" in event:
+        event["breadcrumbs"]["values"] = scrubbed_crumbs
 
-    # Never include request body
-    if "request" in event:
-        event["request"].pop("data", None)
-        event["request"].pop("cookies", None)
-        event["request"].pop("headers", None)
+    # ── Request ───────────────────────────────────────────────────────────────
+    req = event.get("request")
+    if req:
+        for key in ("data", "cookies", "headers", "query_string", "env"):
+            req.pop(key, None)
+        # Strip query params from the URL itself
+        if "url" in req:
+            req["url"] = req["url"].split("?", 1)[0]
 
     return event
 
@@ -113,7 +117,6 @@ def init_telemetry(
     try:
         import sentry_sdk
         from sentry_sdk.integrations.fastapi import FastApiIntegration
-        from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
         from sentry_sdk.integrations.logging import LoggingIntegration
         import logging
 
@@ -123,13 +126,15 @@ def init_telemetry(
             environment="production" if getattr(sys, "frozen", False) else "development",
             integrations=[
                 FastApiIntegration(transaction_style="endpoint"),
-                SqlalchemyIntegration(),
+                # SqlalchemyIntegration intentionally omitted — it records full
+                # SQL queries as breadcrumbs which may contain customer data.
                 LoggingIntegration(level=logging.WARNING, event_level=logging.ERROR),
             ],
-            # Sample 10 % of transactions for performance data (not errors — those are 100 %)
             traces_sample_rate=0.1,
-            # Never send PII
             send_default_pii=False,
+            # Belt-and-suspenders: SDK-level local variable capture disabled
+            # in addition to our before_send scrubber clearing frame vars.
+            include_local_variables=False,
             before_send=_scrub_event,
         )
 
