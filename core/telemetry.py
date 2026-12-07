@@ -53,26 +53,38 @@ TELEMETRY_ENABLED = os.environ.get("BIVAULT_TELEMETRY", "1") == "1"
 _SAFE_CRUMB_CATEGORIES = {"navigation", "ui.click", "lifecycle"}
 
 
+def _scrub_frames(frames: list[dict]) -> None:
+    """Drop local variables from every stack frame."""
+    for frame in frames:
+        frame["vars"] = {}
+
+
 def _scrub_event(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     """
     Sentry before_send hook — allowlist scrubber.
 
     Keeps: exception type, file path, function name, line number.
     Drops: all local variables, exception messages, breadcrumb data/messages,
-           request body/headers/cookies/query_string/env, URL query params.
+           request body/headers/cookies/query_string/env, URL query params,
+           log entry text, extra context, thread frames.
     """
+    # ── Top-level fields that can carry log message text or arbitrary extras ──
+    event.pop("logentry", None)
+    event.pop("message",  None)
+    event.pop("extra",    None)
+
     # ── Exception values ──────────────────────────────────────────────────────
     for exc in event.get("exception", {}).get("values", []):
         # Keep the exception TYPE (e.g. "ValueError") but drop the message,
         # which may contain SQL fragments or customer data.
         exc["value"] = exc.get("type", "Error")
+        _scrub_frames(exc.get("stacktrace", {}).get("frames", []))
 
-        for frame in exc.get("stacktrace", {}).get("frames", []):
-            # Drop ALL local variables — an allowlist of safe names is not
-            # feasible because new variables can appear in future code.
-            frame["vars"] = {}
+    # ── Thread stack traces (also carry local variables) ──────────────────────
+    for thread in event.get("threads", {}).get("values", []):
+        _scrub_frames(thread.get("stacktrace", {}).get("frames", []))
 
-    # ── Breadcrumbs ───────────────────────────────────────────────────────────
+    # ── Breadcrumbs ──────────────────────────────────────────────────────────
     scrubbed_crumbs = []
     for crumb in event.get("breadcrumbs", {}).get("values", []):
         category = crumb.get("category", "")
@@ -90,6 +102,33 @@ def _scrub_event(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] 
         for key in ("data", "cookies", "headers", "query_string", "env"):
             req.pop(key, None)
         # Strip query params from the URL itself
+        if "url" in req:
+            req["url"] = req["url"].split("?", 1)[0]
+
+    return event
+
+
+def _scrub_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Sentry before_send_transaction hook.
+
+    Performance transactions are separate from error events and not filtered by
+    before_send. Span descriptions can contain raw SQL or URLs; data dicts can
+    contain query params or response bodies. Strip them all.
+    """
+    event.pop("extra", None)
+
+    for span in event.get("spans", []):
+        span.pop("description", None)
+        span.pop("data",        None)
+
+    # Also scrub the root transaction span
+    event.pop("description", None)
+
+    req = event.get("request")
+    if req:
+        for key in ("data", "cookies", "headers", "query_string", "env"):
+            req.pop(key, None)
         if "url" in req:
             req["url"] = req["url"].split("?", 1)[0]
 
@@ -136,6 +175,7 @@ def init_telemetry(
             # in addition to our before_send scrubber clearing frame vars.
             include_local_variables=False,
             before_send=_scrub_event,
+            before_send_transaction=_scrub_transaction,
         )
 
         # Tag every event with the shop and license context (UUIDs only — no names)
