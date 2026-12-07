@@ -13,15 +13,17 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.database import init_db
+from api.routers import update as update_router
+from core.updater import start_background_check
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Run create_all on startup (dev/test only; production uses Alembic).
-    # In production set BIVAULT_SKIP_CREATE_ALL=1 to skip.
     import os
     if os.environ.get("BIVAULT_SKIP_CREATE_ALL") != "1":
         await init_db()
+    # Non-blocking version check — result cached for /update/check endpoint
+    start_background_check()
     yield
 
 
@@ -39,6 +41,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(update_router.router)
 
 
 @app.get("/health", tags=["meta"])
