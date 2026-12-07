@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.database import init_db
 from api.routers import update as update_router
+from api.routers import license as license_router
 from core.updater import start_background_check
 
 
@@ -43,6 +44,7 @@ app.add_middleware(
 )
 
 app.include_router(update_router.router)
+app.include_router(license_router.router)
 
 
 @app.get("/health", tags=["meta"])
