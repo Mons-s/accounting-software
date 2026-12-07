@@ -237,10 +237,43 @@ async def _next_number(db: AsyncSession, org_id: str, fy: FinancialYear) -> str:
 async def _enrich(db: AsyncSession, inv: Invoice) -> InvoiceOut:
     out = InvoiceOut.model_validate(inv)
     if inv.client_id:
-        r = await db.execute(select(Client.name).where(Client.id == inv.client_id))
+        r = await db.execute(
+            select(Client.name).where(Client.id == inv.client_id, Client.org_id == inv.org_id)
+        )
         out.client_name = r.scalar_one_or_none()
     out.items = [InvoiceItemOut.model_validate(it) for it in (inv.items or [])]
     return out
+
+
+async def _validate_fks(
+    db: AsyncSession,
+    org_id: str,
+    client_id: str | None,
+    items: list[InvoiceItemIn],
+) -> None:
+    """Ensure client_id and product_ids belong to the caller's org (prevent IDOR)."""
+    if client_id:
+        r = await db.execute(
+            select(Client.id).where(
+                Client.id == client_id,
+                Client.org_id == org_id,
+                Client.deleted_at.is_(None),
+            )
+        )
+        if r.scalar_one_or_none() is None:
+            raise HTTPException(422, "Invalid client.")
+
+    product_ids = {it.product_id for it in items if it.product_id}
+    for pid in product_ids:
+        r = await db.execute(
+            select(Product.id).where(
+                Product.id == pid,
+                Product.org_id == org_id,
+                Product.deleted_at.is_(None),
+            )
+        )
+        if r.scalar_one_or_none() is None:
+            raise HTTPException(422, f"Invalid product: {pid}")
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -327,7 +360,9 @@ async def list_invoices(
     for inv in invoices:
         out = InvoiceOut.model_validate(inv)
         if inv.client_id:
-            r = await db.execute(select(Client.name).where(Client.id == inv.client_id))
+            r = await db.execute(
+                select(Client.name).where(Client.id == inv.client_id, Client.org_id == org_id)
+            )
             out.client_name = r.scalar_one_or_none()
         items.append(out.model_dump())
 
@@ -347,6 +382,8 @@ async def create_invoice(
 
     org_id    = current["org_id"]
     branch_id = current.get("branch_id")
+
+    await _validate_fks(db, org_id, body.client_id, body.items)
 
     branch_r = await db.execute(select(Branch).where(Branch.org_id == org_id))
     branch   = branch_r.scalar_one_or_none()
@@ -425,8 +462,9 @@ async def update_invoice(
     if current.get("role", "viewer") not in _WRITE_ROLES:
         raise HTTPException(403, "Insufficient permissions.")
 
+    org_id = current["org_id"]
     r = await db.execute(
-        select(Invoice).where(Invoice.id == invoice_id, Invoice.org_id == current["org_id"],
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.org_id == org_id,
                               Invoice.deleted_at.is_(None))
     )
     inv = r.scalar_one_or_none()
@@ -436,6 +474,8 @@ async def update_invoice(
         raise HTTPException(422, "Only draft invoices can be edited.")
     if not body.items:
         raise HTTPException(422, "Invoice must have at least one line item.")
+
+    await _validate_fks(db, org_id, body.client_id, body.items)
 
     item_rows, totals = _calc_items(body.items, body.supply_type)
 
