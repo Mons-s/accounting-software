@@ -3,6 +3,7 @@ config.json
 config_*.json
 .lic
 generate_license.py
+bivault_update_private.pem
 
 # Database
 accounting.db
