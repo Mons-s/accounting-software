@@ -10,6 +10,7 @@ export default defineConfig({
       '/products': 'http://127.0.0.1:8765',
       '/clients':  'http://127.0.0.1:8765',
       '/vendors':  'http://127.0.0.1:8765',
+      '/invoices': 'http://127.0.0.1:8765',
       '/update':   'http://127.0.0.1:8765',
       '/license':  'http://127.0.0.1:8765',
       '/health':   'http://127.0.0.1:8765',

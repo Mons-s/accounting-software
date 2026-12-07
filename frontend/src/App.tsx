@@ -1,12 +1,14 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { LoginPage }      from './pages/LoginPage'
-import { DashboardPage }  from './pages/DashboardPage'
-import { ProductsPage }   from './pages/ProductsPage'
-import { ClientsPage }    from './pages/ClientsPage'
-import { VendorsPage }    from './pages/VendorsPage'
-import { ComingSoonPage } from './pages/ComingSoonPage'
-import { Layout }         from './components/Layout'
-import { ProtectedRoute } from './components/ProtectedRoute'
+import { LoginPage }       from './pages/LoginPage'
+import { DashboardPage }   from './pages/DashboardPage'
+import { ProductsPage }    from './pages/ProductsPage'
+import { ClientsPage }     from './pages/ClientsPage'
+import { VendorsPage }     from './pages/VendorsPage'
+import { InvoicesPage }    from './pages/InvoicesPage'
+import { InvoiceFormPage } from './pages/InvoiceFormPage'
+import { ComingSoonPage }  from './pages/ComingSoonPage'
+import { Layout }          from './components/Layout'
+import { ProtectedRoute }  from './components/ProtectedRoute'
 
 export default function App() {
   return (
@@ -21,14 +23,16 @@ export default function App() {
           }
         >
           <Route index element={<Navigate to="/dashboard" replace />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/products"  element={<ProductsPage />} />
-          <Route path="/clients"   element={<ClientsPage />} />
-          <Route path="/vendors"   element={<VendorsPage />} />
-          <Route path="/invoices"  element={<ComingSoonPage title="Invoices" />} />
-          <Route path="/purchases" element={<ComingSoonPage title="Purchases" />} />
-          <Route path="/reports"   element={<ComingSoonPage title="Reports" />} />
-          <Route path="/settings"  element={<ComingSoonPage title="Settings" />} />
+          <Route path="/dashboard"          element={<DashboardPage />} />
+          <Route path="/products"           element={<ProductsPage />} />
+          <Route path="/clients"            element={<ClientsPage />} />
+          <Route path="/vendors"            element={<VendorsPage />} />
+          <Route path="/invoices"           element={<InvoicesPage />} />
+          <Route path="/invoices/new"       element={<InvoiceFormPage />} />
+          <Route path="/invoices/:id"       element={<InvoiceFormPage />} />
+          <Route path="/purchases"          element={<ComingSoonPage title="Purchases" />} />
+          <Route path="/reports"            element={<ComingSoonPage title="Reports" />} />
+          <Route path="/settings"           element={<ComingSoonPage title="Settings" />} />
         </Route>
       </Routes>
     </BrowserRouter>

@@ -20,6 +20,7 @@ from api.routers import clients as clients_router
 from api.routers import license as license_router
 from api.routers import products as products_router
 from api.routers import update as update_router
+from api.routers import invoices as invoices_router
 from api.routers import vendors as vendors_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
@@ -68,6 +69,7 @@ app.include_router(license_router.router)
 app.include_router(products_router.router)
 app.include_router(clients_router.router)
 app.include_router(vendors_router.router)
+app.include_router(invoices_router.router)
 
 
 @app.get("/health", tags=["meta"])
