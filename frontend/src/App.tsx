@@ -1,0 +1,36 @@
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { LoginPage }      from './pages/LoginPage'
+import { DashboardPage }  from './pages/DashboardPage'
+import { ProductsPage }   from './pages/ProductsPage'
+import { ClientsPage }    from './pages/ClientsPage'
+import { VendorsPage }    from './pages/VendorsPage'
+import { ComingSoonPage } from './pages/ComingSoonPage'
+import { Layout }         from './components/Layout'
+import { ProtectedRoute } from './components/ProtectedRoute'
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route
+          element={
+            <ProtectedRoute>
+              <Layout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/products"  element={<ProductsPage />} />
+          <Route path="/clients"   element={<ClientsPage />} />
+          <Route path="/vendors"   element={<VendorsPage />} />
+          <Route path="/invoices"  element={<ComingSoonPage title="Invoices" />} />
+          <Route path="/purchases" element={<ComingSoonPage title="Purchases" />} />
+          <Route path="/reports"   element={<ComingSoonPage title="Reports" />} />
+          <Route path="/settings"  element={<ComingSoonPage title="Settings" />} />
+        </Route>
+      </Routes>
+    </BrowserRouter>
+  )
+}

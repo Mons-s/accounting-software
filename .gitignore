@@ -48,5 +48,13 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Desktop shell secrets
+.bivault/
+
 # Logs
 *.log

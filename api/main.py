@@ -7,15 +7,20 @@ Cloud mode: same code pointed at Supabase Postgres via BIVAULT_DB_URL env var.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from api.database import init_db
 from api.routers import auth as auth_router
+from api.routers import clients as clients_router
 from api.routers import license as license_router
+from api.routers import products as products_router
 from api.routers import update as update_router
+from api.routers import vendors as vendors_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
 from core.updater import start_background_check
@@ -60,6 +65,9 @@ app.add_middleware(
 app.include_router(auth_router.router)
 app.include_router(update_router.router)
 app.include_router(license_router.router)
+app.include_router(products_router.router)
+app.include_router(clients_router.router)
+app.include_router(vendors_router.router)
 
 
 @app.get("/health", tags=["meta"])
@@ -75,3 +83,19 @@ async def health() -> dict[str, Any]:
         "license_tier":   lic.tier.value,
         "read_only":      lic.read_only,
     }
+
+
+# ── SPA fallback — must be LAST so API routes take priority ───────────────────
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_spa(full_path: str, request: Request) -> FileResponse:
+    """Serve built React SPA; fall through to index.html for unknown paths."""
+    if not _FRONTEND_DIST.exists():
+        from fastapi import HTTPException
+        raise HTTPException(404, "Frontend not built. Run: cd frontend && npm run build")
+    target = _FRONTEND_DIST / full_path
+    if target.exists() and target.is_file():
+        return FileResponse(target)
+    return FileResponse(_FRONTEND_DIST / "index.html")
