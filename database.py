@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 import db_connection
 import credential_store
+from core.accounting import validate_journal_balance, calculate_invoice_totals
 
 # Current authenticated user — set by App/CashierApp at startup; used by log_action()
 _current_user: dict | None = None
@@ -2397,46 +2398,15 @@ def create_invoice(invoice_number, client_id, invoice_date, due_date,
     discount_pct: overall percentage discount applied to grand total (post-tax)
     Returns the new invoice id.
     """
-    subtotal = 0.0
-    cgst_total = sgst_total = igst_total = 0.0
-    discount_pct = float(discount_pct or 0)
-
-    computed = []
-    for it in items:
-        unit_price = float(it["unit_price"])
-        quantity   = int(it["quantity"])
-        gst_rate   = float(it.get("gst_rate") or 0)
-        taxable = round(quantity * unit_price, 2)
-        if supply_type == "intra":
-            half = gst_rate / 2
-            cgst_amt = round(taxable * half / 100, 2)
-            sgst_amt = round(taxable * half / 100, 2)
-            igst_amt = 0.0
-            total_amt = taxable + cgst_amt + sgst_amt
-            cgst_total += cgst_amt
-            sgst_total += sgst_amt
-        else:
-            igst_amt = round(taxable * gst_rate / 100, 2)
-            cgst_amt = sgst_amt = 0.0
-            total_amt = taxable + igst_amt
-            igst_total += igst_amt
-        subtotal += taxable
-        computed.append({**it,
-                         "quantity":     quantity,
-                         "unit_price":   unit_price,
-                         "gst_rate":     gst_rate,
-                         "taxable_value": taxable,
-                         "cgst_rate": gst_rate / 2 if supply_type == "intra" else 0.0,
-                         "cgst_amt": cgst_amt,
-                         "sgst_rate": gst_rate / 2 if supply_type == "intra" else 0.0,
-                         "sgst_amt": sgst_amt,
-                         "igst_rate": gst_rate if supply_type == "inter" else 0.0,
-                         "igst_amt": igst_amt,
-                         "total_amt": round(total_amt, 2)})
-
-    pre_discount = round(subtotal + cgst_total + sgst_total + igst_total, 2)
-    discount_amt  = round(pre_discount * max(0.0, min(100.0, discount_pct)) / 100, 2)
-    grand_total   = round(pre_discount - discount_amt, 2)
+    totals = calculate_invoice_totals(items, supply_type, discount_pct)
+    subtotal     = totals.subtotal
+    cgst_total   = totals.cgst_total
+    sgst_total   = totals.sgst_total
+    igst_total   = totals.igst_total
+    discount_pct = totals.discount_pct
+    discount_amt = totals.discount_amt
+    grand_total  = totals.grand_total
+    computed = [vars(item) for item in totals.computed_items]
 
     with get_connection() as conn:
         cur = conn.cursor()
@@ -2978,10 +2948,7 @@ def add_journal_entry(entry_date, narration, reference, lines):
     lines: list of {"account_id": int, "debit": float, "credit": float}
     Raises ValueError if entry is unbalanced.
     """
-    total_dr = sum(float(l["debit"])  for l in lines)
-    total_cr = sum(float(l["credit"]) for l in lines)
-    if abs(total_dr - total_cr) > 0.01:
-        raise ValueError(f"Journal not balanced: Dr {total_dr:.2f} ≠ Cr {total_cr:.2f}")
+    validate_journal_balance(lines)
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute(
