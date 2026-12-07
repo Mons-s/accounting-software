@@ -14,6 +14,7 @@ from api.models.master import Client, FinancialYear
 from api.models.sales import CreditNote, Invoice
 from api.models.tenancy import Branch, GstRegistration
 from api.routers.auth import get_current_user
+from api.routers.financial_year import check_fy_not_locked
 from api.routers.purchases import _get_or_create_fy
 
 router = APIRouter(prefix="/credit-notes", tags=["credit_notes"])
@@ -91,6 +92,9 @@ async def create_credit_note(
     branch = (await db.execute(select(Branch.id).where(Branch.org_id == org_id))).scalar_one_or_none()
     if not branch:
         raise HTTPException(422, "No branch found.")
+
+    doc_date = body.note_date or date.today().isoformat()
+    await check_fy_not_locked(db, org_id, doc_date)
     fy_id = await _get_or_create_fy(db, org_id)
 
     if body.client_id:
@@ -122,7 +126,7 @@ async def create_credit_note(
         gst_registration_id=gst_reg,
         client_id=body.client_id, original_invoice_id=body.original_invoice_id,
         note_number=note_number,
-        note_date=body.note_date or date.today().isoformat(),
+        note_date=doc_date,
         reason=body.reason,
         total_amount=body.total_amount, cgst_amount=body.cgst_amount,
         sgst_amount=body.sgst_amount, igst_amount=body.igst_amount,

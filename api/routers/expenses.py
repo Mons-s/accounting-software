@@ -14,6 +14,7 @@ from api.models.expenses import Expense
 from api.models.master import FinancialYear, Vendor
 from api.models.tenancy import Branch
 from api.routers.auth import get_current_user
+from api.routers.financial_year import check_fy_not_locked
 from api.routers.purchases import _get_or_create_fy  # reuse helper
 
 router = APIRouter(prefix="/expenses", tags=["expenses"])
@@ -106,6 +107,9 @@ async def create_expense(
     branch = (await db.execute(select(Branch.id).where(Branch.org_id == org_id))).scalar_one_or_none()
     if not branch:
         raise HTTPException(422, "No branch found.")
+
+    doc_date = body.expense_date or date.today().isoformat()
+    await check_fy_not_locked(db, org_id, doc_date)
     fy_id = await _get_or_create_fy(db, org_id)
 
     if body.vendor_id:
@@ -120,7 +124,7 @@ async def create_expense(
 
     e = Expense(
         id=new_uuid(), org_id=org_id, branch_id=branch, financial_year_id=fy_id,
-        expense_date=body.expense_date or date.today().isoformat(),
+        expense_date=doc_date,
         category=body.category, description=body.description,
         amount=body.amount, payment_mode=body.payment_mode,
         vendor_id=body.vendor_id, reference=body.reference,
