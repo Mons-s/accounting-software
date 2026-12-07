@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.database import get_session
 from api.models.base import new_uuid, utcnow
-from api.models.master import FinancialYear, Vendor
+from api.models.master import FinancialYear, Product, Vendor
 from api.models.purchases import Purchase, PurchaseItem
 from api.models.tenancy import Branch
 from api.routers.auth import get_current_user
@@ -144,11 +144,16 @@ async def _get_or_create_fy(db: AsyncSession, org_id: str) -> str:
     return new_fy.id
 
 
-async def _enrich(db: AsyncSession, purchases: list[Purchase]) -> list[dict]:
+async def _enrich(db: AsyncSession, purchases: list[Purchase], org_id: str) -> list[dict]:
     vendor_ids = {p.vendor_id for p in purchases if p.vendor_id}
     vmap: dict[str, str] = {}
     if vendor_ids:
-        rows = (await db.execute(select(Vendor.id, Vendor.name).where(Vendor.id.in_(vendor_ids)))).all()
+        rows = (await db.execute(
+            select(Vendor.id, Vendor.name).where(
+                Vendor.id.in_(vendor_ids),
+                Vendor.org_id == org_id,
+            )
+        )).all()
         vmap = {r[0]: r[1] for r in rows}
 
     result = []
@@ -195,7 +200,7 @@ async def list_purchases(
         stmt = stmt.where(Purchase.bill_number.ilike(f"%{q}%"))
     stmt = stmt.order_by(Purchase.bill_date.desc()).offset(skip).limit(limit)
     purchases = (await db.execute(stmt)).scalars().all()
-    return await _enrich(db, list(purchases))
+    return await _enrich(db, list(purchases), org_id)
 
 
 @router.get("/stats")
@@ -240,6 +245,29 @@ async def create_purchase(
         raise HTTPException(422, "No branch found.")
     fy_id = await _get_or_create_fy(db, org_id)
 
+    if body.vendor_id:
+        ok = (await db.execute(
+            select(Vendor.id).where(
+                Vendor.id == body.vendor_id,
+                Vendor.org_id == org_id,
+                Vendor.deleted_at.is_(None),
+            )
+        )).scalar_one_or_none()
+        if not ok:
+            raise HTTPException(422, "Invalid vendor.")
+
+    for item in body.items:
+        if item.product_id:
+            ok = (await db.execute(
+                select(Product.id).where(
+                    Product.id == item.product_id,
+                    Product.org_id == org_id,
+                    Product.deleted_at.is_(None),
+                )
+            )).scalar_one_or_none()
+            if not ok:
+                raise HTTPException(422, "Invalid product.")
+
     rows, totals = _calc_items(body.items, body.supply_type)
     p = Purchase(
         id=new_uuid(), org_id=org_id, branch_id=branch, financial_year_id=fy_id,
@@ -257,7 +285,7 @@ async def create_purchase(
         db.add(PurchaseItem(id=new_uuid(), org_id=org_id, purchase_id=p.id, sort_order=i, **row))
     await db.commit()
     await db.refresh(p)
-    return (await _enrich(db, [p]))[0]
+    return (await _enrich(db, [p], org_id))[0]
 
 
 @router.get("/{purchase_id}")
@@ -272,7 +300,7 @@ async def get_purchase(
     )).scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Purchase not found.")
-    return (await _enrich(db, [p]))[0]
+    return (await _enrich(db, [p], user["org_id"]))[0]
 
 
 @router.patch("/{purchase_id}/status")
@@ -297,7 +325,7 @@ async def update_purchase_status(
     p.status = new_status
     p.updated_at = utcnow()
     await db.commit()
-    return (await _enrich(db, [p]))[0]
+    return (await _enrich(db, [p], user["org_id"]))[0]
 
 
 @router.delete("/{purchase_id}", status_code=204)
