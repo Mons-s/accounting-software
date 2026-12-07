@@ -4,9 +4,14 @@ import { DashboardPage }   from './pages/DashboardPage'
 import { ProductsPage }    from './pages/ProductsPage'
 import { ClientsPage }     from './pages/ClientsPage'
 import { VendorsPage }     from './pages/VendorsPage'
-import { InvoicesPage }    from './pages/InvoicesPage'
-import { InvoiceFormPage } from './pages/InvoiceFormPage'
-import { ComingSoonPage }  from './pages/ComingSoonPage'
+import { InvoicesPage }      from './pages/InvoicesPage'
+import { InvoiceFormPage }   from './pages/InvoiceFormPage'
+import { PurchasesPage }     from './pages/PurchasesPage'
+import { PurchaseFormPage }  from './pages/PurchaseFormPage'
+import { PaymentsPage }      from './pages/PaymentsPage'
+import { ReportsPage }       from './pages/ReportsPage'
+import { SettingsPage }      from './pages/SettingsPage'
+import { ComingSoonPage }    from './pages/ComingSoonPage'
 import { Layout }          from './components/Layout'
 import { ProtectedRoute }  from './components/ProtectedRoute'
 
@@ -30,9 +35,12 @@ export default function App() {
           <Route path="/invoices"           element={<InvoicesPage />} />
           <Route path="/invoices/new"       element={<InvoiceFormPage />} />
           <Route path="/invoices/:id"       element={<InvoiceFormPage />} />
-          <Route path="/purchases"          element={<ComingSoonPage title="Purchases" />} />
-          <Route path="/reports"            element={<ComingSoonPage title="Reports" />} />
-          <Route path="/settings"           element={<ComingSoonPage title="Settings" />} />
+          <Route path="/purchases"          element={<PurchasesPage />} />
+          <Route path="/purchases/new"      element={<PurchaseFormPage />} />
+          <Route path="/purchases/:id"      element={<PurchaseFormPage />} />
+          <Route path="/payments"           element={<PaymentsPage />} />
+          <Route path="/reports"            element={<ReportsPage />} />
+          <Route path="/settings"           element={<SettingsPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Float, ForeignKey, String, Text
+from sqlalchemy import Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.models.base import Base, new_uuid, utcnow
@@ -54,6 +54,7 @@ class PurchaseItem(Base):
     sgst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     igst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     total_amount: Mapped[float] = mapped_column(Float, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
 
     purchase: Mapped["Purchase"] = relationship(back_populates="items")

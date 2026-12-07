@@ -22,6 +22,10 @@ from api.routers import products as products_router
 from api.routers import update as update_router
 from api.routers import invoices as invoices_router
 from api.routers import vendors as vendors_router
+from api.routers import purchases as purchases_router
+from api.routers import payments as payments_router
+from api.routers import reports as reports_router
+from api.routers import settings as settings_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
 from core.updater import start_background_check
@@ -70,6 +74,10 @@ app.include_router(products_router.router)
 app.include_router(clients_router.router)
 app.include_router(vendors_router.router)
 app.include_router(invoices_router.router)
+app.include_router(purchases_router.router)
+app.include_router(payments_router.router)
+app.include_router(reports_router.router)
+app.include_router(settings_router.router)
 
 
 @app.get("/health", tags=["meta"])
