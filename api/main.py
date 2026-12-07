@@ -13,8 +13,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.database import init_db
-from api.routers import update as update_router
+from api.routers import auth as auth_router
 from api.routers import license as license_router
+from api.routers import update as update_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
 from core.updater import start_background_check
@@ -56,6 +57,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router.router)
 app.include_router(update_router.router)
 app.include_router(license_router.router)
 

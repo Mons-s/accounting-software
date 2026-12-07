@@ -11,6 +11,8 @@ bivault_license_public.b64
 # Database
 accounting.db
 accounting_*.db
+bivault_api.db
+bivault_api_*.db
 companies.json
 *.db-journal
 *.db-wal

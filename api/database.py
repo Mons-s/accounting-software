@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-_DEFAULT_SQLITE_URL = "sqlite+aiosqlite:///./accounting.db"
+_DEFAULT_SQLITE_URL = "sqlite+aiosqlite:///./bivault_api.db"
 
 _db_url = os.environ.get("BIVAULT_DB_URL", _DEFAULT_SQLITE_URL)
 
