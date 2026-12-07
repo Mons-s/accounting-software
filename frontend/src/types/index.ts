@@ -149,6 +149,92 @@ export interface AppUser {
   created_at: string
 }
 
+export interface StockItem {
+  id: string
+  warehouse_id: string
+  product_id: string
+  product_name: string
+  sku: string | null
+  unit: string
+  quantity: number
+  updated_at: string
+}
+
+export interface Warehouse {
+  id: string
+  name: string
+  branch_id: string
+  is_default: number
+}
+
+export interface Expense {
+  id: string
+  expense_date: string
+  category: string
+  description: string | null
+  amount: number
+  payment_mode: string
+  vendor_id: string | null
+  vendor_name: string | null
+  reference: string | null
+  created_at: string
+}
+
+export interface CreditNote {
+  id: string
+  note_number: string | null
+  note_date: string
+  reason: string | null
+  total_amount: number
+  cgst_amount: number
+  sgst_amount: number
+  igst_amount: number
+  client_id: string | null
+  client_name: string | null
+  original_invoice_id: string | null
+  original_invoice_number: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface FinancialYear {
+  id: string
+  year_label: string
+  start_date: string
+  end_date: string
+  is_locked: boolean
+  created_at: string
+}
+
+export interface LedgerAccount {
+  id: string
+  name: string
+  account_type: string
+  group_name: string | null
+  parent_id: string | null
+  opening_balance: number
+  is_system: boolean
+}
+
+export interface JournalEntryLine {
+  id: string
+  account_id: string
+  debit: number
+  credit: number
+  narration: string | null
+}
+
+export interface JournalEntry {
+  id: string
+  entry_date: string
+  ref_type: string | null
+  ref_id: string | null
+  narration: string | null
+  is_reconciled: boolean
+  created_at: string
+  lines: JournalEntryLine[]
+}
+
 export interface Invoice {
   id: string
   invoice_number: string | null
