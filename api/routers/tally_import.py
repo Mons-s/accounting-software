@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -32,15 +33,39 @@ router = APIRouter(prefix="/tally-import", tags=["tally_import"])
 
 _WRITE_ROLES = {"owner", "accountant"}
 
-# In-memory session store: session_id → parsed TallyAdapter instance
-_sessions: dict[str, Any] = {}
+_SESSION_TTL = 3600   # sessions expire after 1 hour
+_MAX_PER_USER = 3     # prevent session accumulation per user
+
+# session_id → {"adapter": TallyAdapter, "org_id": str, "user_id": str, "created_at": float}
+_sessions: dict[str, dict[str, Any]] = {}
 
 
-def _get_adapter(session_id: str) -> Any:
-    adapter = _sessions.get(session_id)
-    if not adapter:
+def _evict_expired() -> None:
+    now = time.time()
+    stale = [k for k, v in _sessions.items() if now - v["created_at"] > _SESSION_TTL]
+    for k in stale:
+        _sessions.pop(k, None)
+
+
+def _evict_user_overflow(user_id: str) -> None:
+    user_keys = sorted(
+        (k for k, v in _sessions.items() if v["user_id"] == user_id),
+        key=lambda k: _sessions[k]["created_at"],
+    )
+    while len(user_keys) >= _MAX_PER_USER:
+        _sessions.pop(user_keys.pop(0), None)
+
+
+def _get_session(session_id: str, user: dict) -> dict[str, Any]:
+    entry = _sessions.get(session_id)
+    if not entry:
         raise HTTPException(404, "Import session not found. Please upload the XML file again.")
-    return adapter
+    if time.time() - entry["created_at"] > _SESSION_TTL:
+        _sessions.pop(session_id, None)
+        raise HTTPException(404, "Import session expired. Please upload the XML file again.")
+    if entry["org_id"] != user["org_id"] or entry["user_id"] != user["user_id"]:
+        raise HTTPException(404, "Import session not found.")
+    return entry
 
 
 @router.post("/upload")
@@ -70,8 +95,15 @@ async def upload_tally_xml(
     finally:
         Path(tmp_path).unlink(missing_ok=True)
 
+    _evict_expired()
+    _evict_user_overflow(user["user_id"])
     session_id = str(uuid.uuid4())
-    _sessions[session_id] = adapter
+    _sessions[session_id] = {
+        "adapter":    adapter,
+        "org_id":     user["org_id"],
+        "user_id":    user["user_id"],
+        "created_at": time.time(),
+    }
 
     # Return summary counts for each stage
     preview_counts = {
@@ -95,10 +127,11 @@ async def preview_stage(
     stage: str,
     user: dict = Depends(get_current_user),
 ):
-    _get_adapter(session_id)  # validate session exists
-    adapter = _sessions[session_id]
+    if user.get("role") not in _WRITE_ROLES:
+        raise HTTPException(403, "Insufficient permissions.")
+    entry = _get_session(session_id, user)
     try:
-        result = await asyncio.to_thread(adapter.preview, stage)
+        result = await asyncio.to_thread(entry["adapter"].preview, stage)
     except Exception as exc:
         raise HTTPException(422, str(exc)) from exc
     return result
@@ -114,7 +147,8 @@ async def import_stage(
 ):
     if user.get("role") not in _WRITE_ROLES:
         raise HTTPException(403, "Insufficient permissions.")
-    adapter = _get_adapter(session_id)
+    entry = _get_session(session_id, user)
+    adapter = entry["adapter"]
     org_id = user["org_id"]
 
     handlers = {
