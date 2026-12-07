@@ -15,7 +15,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.database import init_db
 from api.routers import update as update_router
 from api.routers import license as license_router
+from core.licensing import get_license
+from core.telemetry import init_telemetry
 from core.updater import start_background_check
+
+_APP_VERSION = "0.1.0"
 
 
 @asynccontextmanager
@@ -23,6 +27,15 @@ async def lifespan(app: FastAPI):
     import os
     if os.environ.get("BIVAULT_SKIP_CREATE_ALL") != "1":
         await init_db()
+
+    # Initialise error reporting with license context (UUIDs only, no PII)
+    lic = get_license()
+    init_telemetry(
+        version      = _APP_VERSION,
+        shop_id      = lic.shop_id or "unlicensed",
+        license_tier = lic.tier.value,
+    )
+
     # Non-blocking version check — result cached for /update/check endpoint
     start_background_check()
     yield
@@ -50,10 +63,13 @@ app.include_router(license_router.router)
 @app.get("/health", tags=["meta"])
 async def health() -> dict[str, Any]:
     """Liveness check used by PyWebView desktop shell."""
-    import os
     from api.database import _db_url
+    lic = get_license()
     return {
-        "status": "ok",
-        "version": "0.1.0",
-        "db_backend": "sqlite" if _db_url.startswith("sqlite") else "postgres",
+        "status":         "ok",
+        "version":        _APP_VERSION,
+        "db_backend":     "sqlite" if _db_url.startswith("sqlite") else "postgres",
+        "license_status": lic.status.value,
+        "license_tier":   lic.tier.value,
+        "read_only":      lic.read_only,
     }
