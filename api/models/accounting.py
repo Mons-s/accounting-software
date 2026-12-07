@@ -7,7 +7,7 @@ a reversing entry followed by a new corrected entry.
 
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Integer, Real, String, Text
+from sqlalchemy import Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.models.base import Base, new_uuid, utcnow
@@ -41,8 +41,8 @@ class JournalEntryLine(Base):
     org_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     journal_entry_id: Mapped[str] = mapped_column(String(36), ForeignKey("journal_entries.id"), nullable=False)
     account_id: Mapped[str] = mapped_column(String(36), ForeignKey("ledger_accounts.id"), nullable=False)
-    debit: Mapped[float] = mapped_column(Real, nullable=False, default=0)   # always >= 0
-    credit: Mapped[float] = mapped_column(Real, nullable=False, default=0)  # always >= 0
+    debit: Mapped[float] = mapped_column(Float, nullable=False, default=0)   # always >= 0
+    credit: Mapped[float] = mapped_column(Float, nullable=False, default=0)  # always >= 0
     narration: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
     # NO updated_at — append-only
@@ -60,8 +60,8 @@ class BankStatementLine(Base):
     ledger_account_id: Mapped[str] = mapped_column(String(36), ForeignKey("ledger_accounts.id"), nullable=False)
     txn_date: Mapped[str] = mapped_column(String(10), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
-    debit: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    credit: Mapped[float] = mapped_column(Real, nullable=False, default=0)
+    debit: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    credit: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     is_matched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     matched_je_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("journal_entries.id"))
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)

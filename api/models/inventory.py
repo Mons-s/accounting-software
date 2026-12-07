@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Real, String, Text, UniqueConstraint
+from sqlalchemy import Float, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.models.base import Base, new_uuid, utcnow
@@ -18,7 +18,7 @@ class Stock(Base):
     org_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("warehouses.id"), nullable=False)
     product_id: Mapped[str] = mapped_column(String(36), ForeignKey("products.id"), nullable=False)
-    quantity: Mapped[float] = mapped_column(Real, nullable=False, default=0)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     updated_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow, onupdate=utcnow)
 
 
@@ -31,7 +31,7 @@ class StockMovement(Base):
     warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("warehouses.id"), nullable=False)
     product_id: Mapped[str] = mapped_column(String(36), ForeignKey("products.id"), nullable=False)
     movement_type: Mapped[str] = mapped_column(String(20), nullable=False)  # sale | purchase | adjustment | transfer_in | transfer_out | return
-    quantity_change: Mapped[float] = mapped_column(Real, nullable=False)  # positive = in, negative = out
+    quantity_change: Mapped[float] = mapped_column(Float, nullable=False)  # positive = in, negative = out
     ref_type: Mapped[str | None] = mapped_column(String(20))  # invoice | purchase | transfer | adjustment
     ref_id: Mapped[str | None] = mapped_column(String(36))
     created_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
@@ -47,7 +47,7 @@ class StockTransfer(Base):
     from_warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("warehouses.id"), nullable=False)
     to_warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("warehouses.id"), nullable=False)
     product_id: Mapped[str] = mapped_column(String(36), ForeignKey("products.id"), nullable=False)
-    quantity: Mapped[float] = mapped_column(Real, nullable=False)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False)
     transfer_date: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     notes: Mapped[str | None] = mapped_column(Text)

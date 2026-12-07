@@ -3,7 +3,7 @@ LedgerAccount, InvoiceCounter."""
 
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Integer, Real, String, Text, UniqueConstraint
+from sqlalchemy import Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.models.base import Base, new_uuid, utcnow
@@ -34,9 +34,9 @@ class Product(Base):
     barcode: Mapped[str | None] = mapped_column(String(100))
     hsn_code: Mapped[str | None] = mapped_column(String(10))
     unit: Mapped[str] = mapped_column(String(20), nullable=False, default="pcs")
-    purchase_price: Mapped[float | None] = mapped_column(Real)  # admin-only — never expose to cashier
-    sale_price: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    gst_rate: Mapped[float] = mapped_column(Real, nullable=False, default=18)
+    purchase_price: Mapped[float | None] = mapped_column(Float)  # admin-only — never expose to cashier
+    sale_price: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    gst_rate: Mapped[float] = mapped_column(Float, nullable=False, default=18)
     is_active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
     updated_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow, onupdate=utcnow)
@@ -55,7 +55,7 @@ class Client(Base):
     email: Mapped[str | None] = mapped_column(String(255))
     address: Mapped[str | None] = mapped_column(Text)
     state_code: Mapped[str | None] = mapped_column(String(2))
-    credit_limit: Mapped[float | None] = mapped_column(Real)
+    credit_limit: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
     updated_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow, onupdate=utcnow)
     deleted_at: Mapped[str | None] = mapped_column(String(50))
@@ -90,7 +90,7 @@ class LedgerAccount(Base):
     account_type: Mapped[str] = mapped_column(String(20), nullable=False)  # asset | liability | equity | income | expense
     group_name: Mapped[str | None] = mapped_column(Text)
     parent_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("ledger_accounts.id"))
-    opening_balance: Mapped[float] = mapped_column(Real, nullable=False, default=0)
+    opening_balance: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     is_system: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
     updated_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow, onupdate=utcnow)

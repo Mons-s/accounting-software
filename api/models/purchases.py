@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Real, String, Text
+from sqlalchemy import Float, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.models.base import Base, new_uuid, utcnow
@@ -21,13 +21,13 @@ class Purchase(Base):
     bill_date: Mapped[str] = mapped_column(String(10), nullable=False)
     due_date: Mapped[str | None] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
-    subtotal: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    taxable_value: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    cgst_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    sgst_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    igst_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    total_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    paid_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
+    subtotal: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    taxable_value: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    cgst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    sgst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    igst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    total_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    paid_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
     created_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
     updated_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow, onupdate=utcnow)
@@ -45,15 +45,15 @@ class PurchaseItem(Base):
     product_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("products.id"))
     description: Mapped[str] = mapped_column(Text, nullable=False)
     hsn_code: Mapped[str | None] = mapped_column(String(10))
-    quantity: Mapped[float] = mapped_column(Real, nullable=False)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False)
     unit: Mapped[str] = mapped_column(String(20), nullable=False, default="pcs")
-    unit_price: Mapped[float] = mapped_column(Real, nullable=False)
-    taxable_value: Mapped[float] = mapped_column(Real, nullable=False)
-    gst_rate: Mapped[float] = mapped_column(Real, nullable=False)
-    cgst_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    sgst_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    igst_amount: Mapped[float] = mapped_column(Real, nullable=False, default=0)
-    total_amount: Mapped[float] = mapped_column(Real, nullable=False)
+    unit_price: Mapped[float] = mapped_column(Float, nullable=False)
+    taxable_value: Mapped[float] = mapped_column(Float, nullable=False)
+    gst_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    cgst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    sgst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    igst_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    total_amount: Mapped[float] = mapped_column(Float, nullable=False)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
 
     purchase: Mapped["Purchase"] = relationship(back_populates="items")
