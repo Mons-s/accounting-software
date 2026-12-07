@@ -86,16 +86,26 @@ async def health() -> dict[str, Any]:
 
 
 # ── SPA fallback — must be LAST so API routes take priority ───────────────────
-_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+_FRONTEND_DIST  = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+_DIST_REAL: Path | None = _FRONTEND_DIST.resolve() if _FRONTEND_DIST.exists() else None
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
 async def serve_spa(full_path: str, request: Request) -> FileResponse:
     """Serve built React SPA; fall through to index.html for unknown paths."""
-    if not _FRONTEND_DIST.exists():
+    if _DIST_REAL is None:
         from fastapi import HTTPException
         raise HTTPException(404, "Frontend not built. Run: cd frontend && npm run build")
-    target = _FRONTEND_DIST / full_path
-    if target.exists() and target.is_file():
-        return FileResponse(target)
-    return FileResponse(_FRONTEND_DIST / "index.html")
+
+    index = _DIST_REAL / "index.html"
+
+    # Resolve the requested path and check it stays inside dist (path-traversal guard).
+    try:
+        target = (_DIST_REAL / full_path).resolve()
+    except (ValueError, OSError):
+        return FileResponse(index)
+
+    if not target.is_relative_to(_DIST_REAL) or not target.is_file():
+        return FileResponse(index)
+
+    return FileResponse(target)

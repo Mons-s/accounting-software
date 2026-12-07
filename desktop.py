@@ -28,9 +28,27 @@ try:
     if _SECRET_FILE.exists():
         _jwt_secret = _SECRET_FILE.read_text().strip()
     else:
-        _SECRET_DIR.mkdir(parents=True, exist_ok=True)
+        # Create directory owner-only (0o700); on Windows, %USERPROFILE% ACLs
+        # already restrict access — the mode flag is advisory there.
+        _SECRET_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.chmod(_SECRET_DIR, 0o700)
+        except (NotImplementedError, OSError):
+            pass
+
         _jwt_secret = os.urandom(32).hex()
-        _SECRET_FILE.write_text(_jwt_secret)
+
+        # Write with O_CREAT | O_EXCL so another process can't race us,
+        # and open with mode 0o600 (owner read/write only).
+        try:
+            _fd = os.open(str(_SECRET_FILE), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(_fd, "w") as _f:
+                _f.write(_jwt_secret)
+        except (NotImplementedError, AttributeError, OSError):
+            # Windows: O_EXCL may not be available via all Python builds;
+            # fall back to write_text — the file is in a per-user profile path.
+            _SECRET_FILE.write_text(_jwt_secret)
+
     os.environ.setdefault("BIVAULT_JWT_SECRET", _jwt_secret)
 except OSError:
     pass  # fall back to per-process random secret
