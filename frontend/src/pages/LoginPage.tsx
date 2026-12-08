@@ -20,6 +20,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError]       = useState('')
   const [loading, setLoading]   = useState(false)
+  const [showForgot, setShowForgot] = useState(false)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -108,6 +109,23 @@ export function LoginPage() {
           >
             {loading ? 'Signing in…' : 'Sign in'}
           </button>
+
+          <div className="text-center pt-1">
+            <button
+              type="button"
+              onClick={() => setShowForgot(v => !v)}
+              className="text-sm text-indigo-500 hover:text-indigo-700 transition-colors"
+            >
+              Forgot password?
+            </button>
+            {showForgot && (
+              <p className="mt-2 text-xs text-slate-500 leading-relaxed">
+                Ask your <span className="font-medium text-slate-700">owner</span> or{' '}
+                <span className="font-medium text-slate-700">accountant</span> to reset
+                your password from the <span className="font-medium text-slate-700">Users</span> page.
+              </p>
+            )}
+          </div>
         </form>
 
         <p className="text-center text-indigo-300/60 text-xs mt-6">
