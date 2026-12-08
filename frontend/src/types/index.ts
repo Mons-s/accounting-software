@@ -1,3 +1,14 @@
+export interface OrgUser {
+  id: string
+  name: string
+  email: string | null
+  role: string
+  branch_id: string | null
+  branch_name: string | null
+  is_active: number
+  created_at: string
+}
+
 export interface Product {
   id: string
   name: string

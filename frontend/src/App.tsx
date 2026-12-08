@@ -23,6 +23,7 @@ import { PayrollPage }            from './pages/PayrollPage'
 import { FixedAssetsPage }        from './pages/FixedAssetsPage'
 import { AIAssistantPage }        from './pages/AIAssistantPage'
 import { TallyImportPage }        from './pages/TallyImportPage'
+import { UsersPage }              from './pages/UsersPage'
 import { Layout }                 from './components/Layout'
 import { ProtectedRoute }         from './components/ProtectedRoute'
 
@@ -64,6 +65,7 @@ export default function App() {
           <Route path="/fixed-assets"        element={<FixedAssetsPage />} />
           <Route path="/ai-assistant"        element={<AIAssistantPage />} />
           <Route path="/tally-import"        element={<TallyImportPage />} />
+          <Route path="/users"               element={<UsersPage />} />
         </Route>
       </Routes>
     </BrowserRouter>
