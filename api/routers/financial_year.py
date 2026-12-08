@@ -16,6 +16,11 @@ from api.routers.auth import get_current_user
 
 router = APIRouter(prefix="/financial-years", tags=["financial_years"])
 
+# Lazy import to avoid circular dependency (audit → auth → audit)
+async def _log(db, user, action, entity_type=None, entity_id=None, meta=None):
+    from api.routers.audit import log_event
+    await log_event(db, user, action, entity_type=entity_type, entity_id=entity_id, meta=meta)
+
 _WRITE_ROLES = {"owner", "accountant"}
 
 
@@ -136,6 +141,9 @@ async def toggle_lock(
     if not fy:
         raise HTTPException(404, "Financial year not found.")
     fy.is_locked = 0 if fy.is_locked else 1
+    action = "fy.locked" if fy.is_locked else "fy.unlocked"
+    await _log(db, user, action, entity_type="financial_year", entity_id=fy.id,
+               meta={"year_label": fy.year_label})
     await db.commit()
     return {"id": fy.id, "year_label": fy.year_label, "start_date": fy.start_date,
             "end_date": fy.end_date, "is_locked": bool(fy.is_locked), "created_at": fy.created_at}

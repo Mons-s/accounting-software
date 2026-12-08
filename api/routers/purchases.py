@@ -14,7 +14,9 @@ from api.models.base import new_uuid, utcnow
 from api.models.master import FinancialYear, Product, Vendor
 from api.models.purchases import Purchase, PurchaseItem
 from api.models.tenancy import Branch
+from api.routers.audit import log_event
 from api.routers.auth import get_current_user
+from api.routers.financial_year import check_fy_not_locked
 
 router = APIRouter(prefix="/purchases", tags=["purchases"])
 
@@ -194,6 +196,11 @@ async def list_purchases(
 ):
     org_id = user["org_id"]
     stmt = select(Purchase).where(Purchase.org_id == org_id, Purchase.deleted_at.is_(None))
+    # Stock manager / cashier sees only their own branch's purchases
+    if user.get("role") in {"cashier", "stock_manager"}:
+        bid = user.get("branch_id")
+        if bid:
+            stmt = stmt.where(Purchase.branch_id == bid)
     if status:
         stmt = stmt.where(Purchase.status == status)
     if q:
@@ -240,6 +247,9 @@ async def create_purchase(
         raise HTTPException(403, "Insufficient permissions.")
     org_id = user["org_id"]
 
+    bill_date = body.bill_date or date.today().isoformat()
+    await check_fy_not_locked(db, org_id, bill_date)
+
     branch = (await db.execute(select(Branch.id).where(Branch.org_id == org_id))).scalar_one_or_none()
     if not branch:
         raise HTTPException(422, "No branch found.")
@@ -272,7 +282,7 @@ async def create_purchase(
     p = Purchase(
         id=new_uuid(), org_id=org_id, branch_id=branch, financial_year_id=fy_id,
         vendor_id=body.vendor_id, bill_number=body.bill_number,
-        bill_date=body.bill_date or date.today().isoformat(),
+        bill_date=bill_date,
         due_date=body.due_date, status="draft",
         subtotal=totals["subtotal"], taxable_value=totals["taxable"],
         cgst_amount=totals["cgst"], sgst_amount=totals["sgst"], igst_amount=totals["igst"],

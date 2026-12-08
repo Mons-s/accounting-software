@@ -38,6 +38,7 @@ from api.routers import bank_recon as bank_recon_router
 from api.routers import fixed_assets as fixed_assets_router
 from api.routers import payroll as payroll_router
 from api.routers import ai_assistant as ai_assistant_router
+from api.routers import audit as audit_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
 from core.updater import start_background_check
@@ -102,6 +103,7 @@ app.include_router(bank_recon_router.router)
 app.include_router(fixed_assets_router.router)
 app.include_router(payroll_router.router)
 app.include_router(ai_assistant_router.router)
+app.include_router(audit_router.router)
 
 
 @app.get("/health", tags=["meta"])

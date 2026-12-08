@@ -28,6 +28,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.database import get_session
+from api.models.audit import AuditEvent
+from api.models.base import new_uuid
 from api.models.tenancy import User, UserBranchRole
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -158,6 +160,13 @@ async def login(
         "role":      role,
         "name":      user.name,
     })
+
+    db.add(AuditEvent(
+        id=new_uuid(), org_id=user.org_id,
+        user_id=user.id, user_name=user.name, role=role,
+        action="login.success",
+    ))
+    await db.commit()
 
     return TokenResponse(
         access_token=token,

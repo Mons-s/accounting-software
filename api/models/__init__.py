@@ -31,6 +31,7 @@ from api.models.sync import SyncDevice, SyncLog
 from api.models.shifts import Shift
 from api.models.fixed_assets import FixedAsset, AssetDepreciation
 from api.models.payroll import Employee, PayrollRun, PayrollItem
+from api.models.audit import AuditEvent
 
 __all__ = [
     "Organisation", "LegalEntity", "GstRegistration", "Branch", "Warehouse",
@@ -47,4 +48,5 @@ __all__ = [
     "Shift",
     "FixedAsset", "AssetDepreciation",
     "Employee", "PayrollRun", "PayrollItem",
+    "AuditEvent",
 ]

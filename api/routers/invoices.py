@@ -23,7 +23,9 @@ from api.models.base import new_uuid, utcnow
 from api.models.master import Client, FinancialYear, Product
 from api.models.sales import Invoice, InvoiceItem
 from api.models.tenancy import Branch, GstRegistration, LegalEntity, Organisation
+from api.routers.audit import log_event
 from api.routers.auth import get_current_user
+from api.routers.financial_year import check_fy_not_locked
 from api.utils.invoice_pdf import generate_invoice_pdf
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
@@ -339,6 +341,11 @@ async def list_invoices(
         Invoice.org_id == org_id,
         Invoice.deleted_at.is_(None),
     )
+    # Cashier sees only their own branch's invoices
+    if current.get("role") in {"cashier", "stock_manager"}:
+        bid = current.get("branch_id")
+        if bid:
+            base = base.where(Invoice.branch_id == bid)
     if status_:
         base = base.where(Invoice.status == status_)
     if date_from:
@@ -389,6 +396,9 @@ async def create_invoice(
 
     await _validate_fks(db, org_id, body.client_id, body.items)
 
+    invoice_date = body.invoice_date or date.today().isoformat()
+    await check_fy_not_locked(db, org_id, invoice_date)
+
     branch_r = await db.execute(select(Branch).where(Branch.org_id == org_id))
     branch   = branch_r.scalar_one_or_none()
     if not branch:
@@ -409,7 +419,7 @@ async def create_invoice(
         branch_id           = branch.id,
         financial_year_id   = fy.id,
         client_id           = body.client_id,
-        invoice_date        = body.invoice_date or date.today().isoformat(),
+        invoice_date        = invoice_date,
         due_date            = body.due_date,
         status              = "draft",
         supply_type         = body.supply_type,
@@ -538,6 +548,10 @@ async def update_status(
     if new_status not in allowed.get(inv.status, set()):
         raise HTTPException(422, f"Cannot move from '{inv.status}' to '{new_status}'.")
 
+    # Block confirmation in a locked financial year
+    if new_status == "confirmed":
+        await check_fy_not_locked(db, current["org_id"], inv.invoice_date)
+
     # Assign invoice number on first confirm
     if new_status == "confirmed" and not inv.invoice_number:
         fy_r = await db.execute(select(FinancialYear).where(FinancialYear.id == inv.financial_year_id))
@@ -549,6 +563,10 @@ async def update_status(
 
     inv.status     = new_status
     inv.updated_at = utcnow()
+
+    await log_event(db, current, f"invoice.{new_status}",
+                    entity_type="invoice", entity_id=inv.id,
+                    meta={"invoice_number": inv.invoice_number, "total": inv.total_amount})
 
     await db.commit()
     await db.refresh(inv)
