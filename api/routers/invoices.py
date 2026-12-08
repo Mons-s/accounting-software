@@ -548,8 +548,11 @@ async def update_status(
     if new_status not in allowed.get(inv.status, set()):
         raise HTTPException(422, f"Cannot move from '{inv.status}' to '{new_status}'.")
 
-    # Block confirmation in a locked financial year
-    if new_status == "confirmed":
+    # Block any status change that affects the accounting books while the period is locked:
+    # - confirming posts entries; cancelling confirmed/paid requires a reversing entry
+    if new_status == "confirmed" or (
+        new_status == "cancelled" and inv.status in ("confirmed", "paid")
+    ):
         await check_fy_not_locked(db, current["org_id"], inv.invoice_date)
 
     # Assign invoice number on first confirm
@@ -592,6 +595,10 @@ async def delete_invoice(
     inv = r.scalar_one_or_none()
     if not inv:
         raise HTTPException(404, "Invoice not found.")
+
+    # Deleting a posted invoice in a locked period bypasses accounting integrity
+    if inv.status in ("confirmed", "paid"):
+        await check_fy_not_locked(db, current["org_id"], inv.invoice_date)
 
     inv.deleted_at = utcnow()
     inv.updated_at = utcnow()
