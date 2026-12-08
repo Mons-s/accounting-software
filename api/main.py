@@ -33,6 +33,11 @@ from api.routers import financial_year as financial_year_router
 from api.routers import accounting as accounting_router
 from api.routers import tds as tds_router
 from api.routers import tally_import as tally_import_router
+from api.routers import shifts as shifts_router
+from api.routers import bank_recon as bank_recon_router
+from api.routers import fixed_assets as fixed_assets_router
+from api.routers import payroll as payroll_router
+from api.routers import ai_assistant as ai_assistant_router
 from core.licensing import get_license
 from core.telemetry import init_telemetry
 from core.updater import start_background_check
@@ -92,6 +97,11 @@ app.include_router(financial_year_router.router)
 app.include_router(accounting_router.router)
 app.include_router(tds_router.router)
 app.include_router(tally_import_router.router)
+app.include_router(shifts_router.router)
+app.include_router(bank_recon_router.router)
+app.include_router(fixed_assets_router.router)
+app.include_router(payroll_router.router)
+app.include_router(ai_assistant_router.router)
 
 
 @app.get("/health", tags=["meta"])

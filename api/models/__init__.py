@@ -28,6 +28,9 @@ from api.models.accounting import JournalEntry, JournalEntryLine, BankStatementL
 from api.models.expenses import Expense
 from api.models.tds import TDSEntry
 from api.models.sync import SyncDevice, SyncLog
+from api.models.shifts import Shift
+from api.models.fixed_assets import FixedAsset, AssetDepreciation
+from api.models.payroll import Employee, PayrollRun, PayrollItem
 
 __all__ = [
     "Organisation", "LegalEntity", "GstRegistration", "Branch", "Warehouse",
@@ -41,4 +44,7 @@ __all__ = [
     "Expense",
     "TDSEntry",
     "SyncDevice", "SyncLog",
+    "Shift",
+    "FixedAsset", "AssetDepreciation",
+    "Employee", "PayrollRun", "PayrollItem",
 ]
