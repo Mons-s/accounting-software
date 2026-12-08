@@ -67,6 +67,8 @@ async def payroll_summary(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    if user.get("role") not in _ADMIN_ROLES:
+        raise HTTPException(403, "Insufficient permissions.")
     org_id = user["org_id"]
     emps = (await db.execute(
         select(Employee).where(Employee.org_id == org_id, Employee.deleted_at.is_(None))
@@ -91,6 +93,8 @@ async def list_employees(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    if user.get("role") not in _ADMIN_ROLES:
+        raise HTTPException(403, "Insufficient permissions.")
     stmt = select(Employee).where(
         Employee.org_id == user["org_id"], Employee.deleted_at.is_(None)
     )
@@ -214,6 +218,8 @@ async def list_runs(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    if user.get("role") not in _ADMIN_ROLES:
+        raise HTTPException(403, "Insufficient permissions.")
     runs = (await db.execute(
         select(PayrollRun).where(PayrollRun.org_id == user["org_id"])
         .order_by(PayrollRun.month.desc())
@@ -300,6 +306,8 @@ async def run_items(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    if user.get("role") not in _ADMIN_ROLES:
+        raise HTTPException(403, "Insufficient permissions.")
     items = (await db.execute(
         select(PayrollItem).where(
             PayrollItem.payroll_run_id == run_id, PayrollItem.org_id == user["org_id"]
