@@ -14,6 +14,8 @@ from api.routers.auth import get_current_user
 
 router = APIRouter(prefix="/ai-assistant", tags=["ai-assistant"])
 
+_COST_ROLES = {"owner", "accountant"}
+
 
 @router.get("/insights")
 async def get_insights(
@@ -21,6 +23,7 @@ async def get_insights(
     db: AsyncSession = Depends(get_session),
 ):
     org_id = user["org_id"]
+    is_admin = user.get("role") in _COST_ROLES
 
     inv_q = await db.execute(
         select(
@@ -32,14 +35,6 @@ async def get_insights(
         ).where(Invoice.org_id == org_id, Invoice.deleted_at.is_(None))
     )
     inv_row = inv_q.one()
-
-    pur_q = await db.execute(
-        select(
-            func.count(Purchase.id).label("count"),
-            func.coalesce(func.sum(Purchase.total_amount), 0).label("total"),
-        ).where(Purchase.org_id == org_id, Purchase.deleted_at.is_(None))
-    )
-    pur_row = pur_q.one()
 
     client_count = (await db.execute(
         select(func.count(Client.id)).where(Client.org_id == org_id, Client.deleted_at.is_(None))
@@ -67,16 +62,12 @@ async def get_insights(
 
     total = float(inv_row.total)
     outstanding = float(inv_row.outstanding)
-    return {
+    out: dict = {
         "invoicing": {
             "total_invoices": inv_row.count,
             "total_sales": total,
             "outstanding": outstanding,
             "collection_rate": round((1 - outstanding / total) * 100, 1) if total else 100.0,
-        },
-        "purchasing": {
-            "total_purchases": pur_row.count,
-            "total_purchase_value": float(pur_row.total),
         },
         "master_data": {
             "clients": client_count,
@@ -96,6 +87,21 @@ async def get_insights(
         ],
     }
 
+    if is_admin:
+        pur_q = await db.execute(
+            select(
+                func.count(Purchase.id).label("count"),
+                func.coalesce(func.sum(Purchase.total_amount), 0).label("total"),
+            ).where(Purchase.org_id == org_id, Purchase.deleted_at.is_(None))
+        )
+        pur_row = pur_q.one()
+        out["purchasing"] = {
+            "total_purchases": pur_row.count,
+            "total_purchase_value": float(pur_row.total),
+        }
+
+    return out
+
 
 @router.get("/cashflow")
 async def cashflow_summary(
@@ -104,6 +110,7 @@ async def cashflow_summary(
     db: AsyncSession = Depends(get_session),
 ):
     org_id = user["org_id"]
+    is_admin = user.get("role") in _COST_ROLES
 
     sales_rows = (await db.execute(
         select(
@@ -116,30 +123,36 @@ async def cashflow_summary(
         .limit(months)
     )).all()
 
-    purchase_rows = (await db.execute(
-        select(
-            func.substr(Purchase.bill_date, 1, 7).label("month"),
-            func.sum(Purchase.total_amount).label("purchases"),
-        )
-        .where(Purchase.org_id == org_id, Purchase.deleted_at.is_(None))
-        .group_by(func.substr(Purchase.bill_date, 1, 7))
-        .order_by(func.substr(Purchase.bill_date, 1, 7).desc())
-        .limit(months)
-    )).all()
-
     sales_map = {r.month: float(r.sales) for r in sales_rows}
-    purchases_map = {r.month: float(r.purchases) for r in purchase_rows}
+
+    if is_admin:
+        purchase_rows = (await db.execute(
+            select(
+                func.substr(Purchase.bill_date, 1, 7).label("month"),
+                func.sum(Purchase.total_amount).label("purchases"),
+            )
+            .where(Purchase.org_id == org_id, Purchase.deleted_at.is_(None))
+            .group_by(func.substr(Purchase.bill_date, 1, 7))
+            .order_by(func.substr(Purchase.bill_date, 1, 7).desc())
+            .limit(months)
+        )).all()
+        purchases_map = {r.month: float(r.purchases) for r in purchase_rows}
+    else:
+        purchases_map = {}
+
     all_months = sorted(set(list(sales_map.keys()) + list(purchases_map.keys())), reverse=True)[:months]
 
-    return [
-        {
-            "month": m,
-            "sales": sales_map.get(m, 0),
-            "purchases": purchases_map.get(m, 0),
-            "net": sales_map.get(m, 0) - purchases_map.get(m, 0),
-        }
-        for m in all_months
-    ]
+    if is_admin:
+        return [
+            {
+                "month": m,
+                "sales": sales_map.get(m, 0),
+                "purchases": purchases_map.get(m, 0),
+                "net": sales_map.get(m, 0) - purchases_map.get(m, 0),
+            }
+            for m in all_months
+        ]
+    return [{"month": m, "sales": sales_map.get(m, 0)} for m in all_months]
 
 
 @router.get("/alerts")
