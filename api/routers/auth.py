@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.database import get_session
 from api.models.audit import AuditEvent
-from api.models.base import new_uuid
+from api.models.base import new_uuid, utcnow
 from api.models.tenancy import User, UserBranchRole
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -39,7 +39,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 # Set BIVAULT_JWT_SECRET to persist sessions across restarts.
 _JWT_SECRET: str = os.environ.get("BIVAULT_JWT_SECRET", secrets.token_hex(32))
 _JWT_ALGORITHM = "HS256"
-_JWT_EXPIRE_HOURS = 12
+_JWT_EXPIRE_HOURS = 1
 
 _pwd_ctx  = CryptContext(schemes=["bcrypt"], deprecated="auto")
 _bearer   = HTTPBearer(auto_error=False)
@@ -107,6 +107,11 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account is deactivated.",
         )
+    if payload.get("token_version", -1) != user_row.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session invalidated. Please log in again.",
+        )
     return payload
 
 
@@ -154,11 +159,13 @@ async def login(
     branch_id = ubr.branch_id if ubr else None
 
     token = _make_token({
-        "sub":       user.id,
-        "org_id":    user.org_id,
-        "branch_id": branch_id,
-        "role":      role,
-        "name":      user.name,
+        "sub":           user.id,
+        "user_id":       user.id,
+        "org_id":        user.org_id,
+        "branch_id":     branch_id,
+        "role":          role,
+        "name":          user.name,
+        "token_version": user.token_version,
     })
 
     db.add(AuditEvent(
@@ -188,3 +195,31 @@ async def me(current: dict[str, Any] = Depends(get_current_user)) -> MeResponse:
         org_id=current["org_id"],
         branch_id=current.get("branch_id"),
     )
+
+
+@router.post("/invalidate/{user_id}", status_code=204)
+async def invalidate_sessions(
+    user_id: str,
+    current: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> None:
+    """Increment token_version for a user, immediately invalidating all their active tokens.
+
+    Only owner/accountant can invalidate others; any user can invalidate themselves.
+    """
+    caller_role = current.get("role", "viewer")
+    caller_id   = current.get("sub")
+    caller_org  = current.get("org_id")
+
+    if caller_id != user_id and caller_role not in {"owner", "accountant"}:
+        raise HTTPException(status_code=403, detail="Insufficient permissions.")
+
+    target = (await db.execute(
+        select(User).where(User.id == user_id, User.org_id == caller_org)
+    )).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    target.token_version = (target.token_version or 0) + 1
+    target.updated_at = utcnow()
+    await db.commit()

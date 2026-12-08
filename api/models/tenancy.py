@@ -106,6 +106,7 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(Text)
     supabase_uid: Mapped[str | None] = mapped_column(String(36))
     is_active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow)
     updated_at: Mapped[str] = mapped_column(String(50), nullable=False, default=utcnow, onupdate=utcnow)
 

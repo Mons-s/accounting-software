@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { saveAuth } from '../lib/auth'
 
@@ -14,6 +14,8 @@ interface LoginResponse {
 
 export function LoginPage() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const wasLocked = searchParams.get('locked') === '1'
   const [email, setEmail]       = useState('')
   const [password, setPassword] = useState('')
   const [error, setError]       = useState('')
@@ -51,6 +53,13 @@ export function LoginPage() {
           <h1 className="text-white text-2xl font-bold">BIVAULT</h1>
           <p className="text-indigo-300 text-sm mt-1">Sign in to your account</p>
         </div>
+
+        {/* Session-locked notice */}
+        {wasLocked && (
+          <div className="mb-4 px-4 py-3 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-sm text-center">
+            Session locked due to inactivity. Please sign in again.
+          </div>
+        )}
 
         {/* Card */}
         <form
