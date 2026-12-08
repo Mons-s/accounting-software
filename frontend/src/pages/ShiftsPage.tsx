@@ -22,7 +22,7 @@ const fmt = (n: number | undefined | null) =>
 const fmtDate = (s: string) => new Date(s).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
 
 export function ShiftsPage() {
-  const [current, setCurrent] = useState<Shift | null | 'none'>('none')
+  const [current, setCurrent] = useState<Shift | null>(null)
   const [shifts, setShifts] = useState<Shift[]>([])
   const [loading, setLoading] = useState(true)
   const [openingCash, setOpeningCash] = useState('')
