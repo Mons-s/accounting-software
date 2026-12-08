@@ -197,6 +197,12 @@ async def me(current: dict[str, Any] = Depends(get_current_user)) -> MeResponse:
     )
 
 
+_ROLE_RANK: dict[str, int] = {
+    "owner": 5, "accountant": 4, "branch_manager": 3,
+    "cashier": 2, "stock_manager": 2, "viewer": 1,
+}
+
+
 @router.post("/invalidate/{user_id}", status_code=204)
 async def invalidate_sessions(
     user_id: str,
@@ -205,14 +211,11 @@ async def invalidate_sessions(
 ) -> None:
     """Increment token_version for a user, immediately invalidating all their active tokens.
 
-    Only owner/accountant can invalidate others; any user can invalidate themselves.
+    Any user can invalidate their own sessions. To invalidate another user the caller's
+    role (read from DB, not JWT) must rank strictly higher than the target's role.
     """
-    caller_role = current.get("role", "viewer")
-    caller_id   = current.get("sub")
-    caller_org  = current.get("org_id")
-
-    if caller_id != user_id and caller_role not in {"owner", "accountant"}:
-        raise HTTPException(status_code=403, detail="Insufficient permissions.")
+    caller_id  = current.get("sub")
+    caller_org = current.get("org_id")
 
     target = (await db.execute(
         select(User).where(User.id == user_id, User.org_id == caller_org)
@@ -220,6 +223,28 @@ async def invalidate_sessions(
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    if caller_id != user_id:
+        # Read caller's role from DB so a stale JWT with an elevated role is rejected
+        caller_ubr = (await db.execute(
+            select(UserBranchRole.role).where(UserBranchRole.user_id == caller_id)
+        )).scalar_one_or_none()
+        caller_rank = _ROLE_RANK.get(caller_ubr or "", 0)
+
+        target_ubr = (await db.execute(
+            select(UserBranchRole.role).where(UserBranchRole.user_id == user_id)
+        )).scalar_one_or_none()
+        target_rank = _ROLE_RANK.get(target_ubr or "", 0)
+
+        if caller_rank <= target_rank:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot invalidate sessions of a user with equal or higher privilege.",
+            )
+
     target.token_version = (target.token_version or 0) + 1
     target.updated_at = utcnow()
+
+    from api.routers.audit import log_event
+    await log_event(db, current, "auth.invalidate", entity_type="user", entity_id=user_id,
+                    meta={"target_name": target.name})
     await db.commit()
