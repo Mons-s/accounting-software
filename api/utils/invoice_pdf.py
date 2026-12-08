@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 from typing import Any
+from xml.sax.saxutils import escape as _xe
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
@@ -47,7 +48,13 @@ _S_TAG    = _style("tag",    fontSize=9,  leading=11, textColor=_WHITE,  fontNam
 
 
 def _p(text: str, style: ParagraphStyle = _S_BODY) -> Paragraph:
-    return Paragraph(str(text or ""), style)
+    """Plain text paragraph — user data is XML-escaped before entering ReportLab."""
+    return Paragraph(_xe(str(text or "")), style)
+
+
+def _pr(markup: str, style: ParagraphStyle = _S_BODY) -> Paragraph:
+    """Raw markup paragraph — ONLY for trusted literal strings, never user data."""
+    return Paragraph(markup, style)
 
 
 def _fmt(n: float) -> str:
@@ -132,14 +139,14 @@ def generate_invoice_pdf(invoice: dict[str, Any], items: list[dict[str, Any]], f
     if firm_state:
         left_lines.append(_p(f"State: {firm_state}", _S_SMALL))
     if firm_gstin:
-        left_lines.append(_p(f"GSTIN: <b>{firm_gstin}</b>", _S_SMALL))
+        left_lines.append(_pr(f"GSTIN: <b>{_xe(firm_gstin)}</b>", _S_SMALL))
     if firm_phone:
         left_lines.append(_p(f"Ph: {firm_phone}", _S_SMALL))
     if firm_email:
         left_lines.append(_p(firm_email, _S_SMALL))
 
     hdr_tbl = Table(
-        [[left_lines, _p("TAX INVOICE", _S_HDR)]],
+        [[left_lines, _pr("TAX INVOICE", _S_HDR)]],
         colWidths=[W * 0.6, W * 0.4],
     )
     hdr_tbl.setStyle(TableStyle([
@@ -176,7 +183,7 @@ def generate_invoice_pdf(invoice: dict[str, Any], items: list[dict[str, Any]], f
     client_email = invoice.get("client_email") or ""
     client_phone = invoice.get("client_phone") or ""
 
-    bill_lines = [_p("<b>Bill To:</b>", _S_BODY), _p(f"<b>{client_name}</b>", _S_BODY)]
+    bill_lines = [_pr("<b>Bill To:</b>", _S_BODY), _pr(f"<b>{_xe(client_name)}</b>", _S_BODY)]
     if client_addr:
         bill_lines.append(_p(client_addr, _S_SMALL))
     if client_state:
@@ -319,7 +326,7 @@ def generate_invoice_pdf(invoice: dict[str, Any], items: list[dict[str, Any]], f
     ]))
 
     words_tbl = Table(
-        [[_p(f"<b>Amount in Words:</b> {_amount_words(grand_tot)}", _S_BODY)]],
+        [[_pr(f"<b>Amount in Words:</b> {_xe(_amount_words(grand_tot))}", _S_BODY)]],
         colWidths=[W * 0.55],
     )
     words_tbl.setStyle(TableStyle([
@@ -355,7 +362,7 @@ def generate_invoice_pdf(invoice: dict[str, Any], items: list[dict[str, Any]], f
 
     bank_lines: list[Any] = []
     if any([bank_name, bank_account, bank_ifsc]):
-        bank_lines.append(_p("<b>Bank Details:</b>", _S_BODY))
+        bank_lines.append(_pr("<b>Bank Details:</b>", _S_BODY))
         if bank_name:    bank_lines.append(_p(f"Bank: {bank_name}", _S_SMALL))
         if bank_account: bank_lines.append(_p(f"Account: {bank_account}", _S_SMALL))
         if bank_ifsc:    bank_lines.append(_p(f"IFSC: {bank_ifsc}", _S_SMALL))
@@ -364,16 +371,16 @@ def generate_invoice_pdf(invoice: dict[str, Any], items: list[dict[str, Any]], f
 
     note_lines: list[Any] = []
     if terms:
-        note_lines.append(_p("<b>Terms & Conditions:</b>", _S_BODY))
+        note_lines.append(_pr("<b>Terms &amp; Conditions:</b>", _S_BODY))
         note_lines.append(_p(terms, _S_SMALL))
     if notes:
-        note_lines.append(_p("<b>Notes:</b>", _S_BODY))
+        note_lines.append(_pr("<b>Notes:</b>", _S_BODY))
         note_lines.append(_p(notes, _S_SMALL))
 
     sig_lines: list[Any] = [
         Spacer(1, 10 * mm),
         HRFlowable(width="80%", thickness=0.5, color=_GREY),
-        _p(f"Authorised Signatory<br/>{firm_name}", _S_SMALL),
+        _pr(f"Authorised Signatory<br/>{_xe(firm_name)}", _S_SMALL),
     ]
 
     footer_tbl = Table(
