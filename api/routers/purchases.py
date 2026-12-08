@@ -332,9 +332,10 @@ async def update_purchase_status(
     valid = {"draft": {"confirmed", "cancelled"}, "confirmed": {"paid", "cancelled", "draft"}, "paid": {"cancelled"}}
     if new_status not in valid.get(p.status, set()):
         raise HTTPException(422, f"Cannot move from {p.status} → {new_status}.")
-    # Confirming posts entries; cancelling confirmed/paid requires a reversing entry
+    # Block any transition that touches the books in a locked period:
+    # confirming posts entries; cancelling or un-confirming (→draft) requires a reversing entry
     if new_status == "confirmed" or (
-        new_status == "cancelled" and p.status in ("confirmed", "paid")
+        new_status in ("cancelled", "draft") and p.status in ("confirmed", "paid")
     ):
         await check_fy_not_locked(db, user["org_id"], p.bill_date)
     p.status = new_status

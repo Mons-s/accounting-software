@@ -22,6 +22,7 @@ from api.database import get_session
 from api.models.base import new_uuid, utcnow
 from api.models.master import Client, FinancialYear, Product
 from api.models.sales import Invoice, InvoiceItem
+from api.models.shifts import Shift
 from api.models.tenancy import Branch, GstRegistration, LegalEntity, Organisation
 from api.routers.audit import log_event
 from api.routers.auth import get_current_user
@@ -341,11 +342,22 @@ async def list_invoices(
         Invoice.org_id == org_id,
         Invoice.deleted_at.is_(None),
     )
-    # Cashier sees only their own branch's invoices
+    # Cashier/stock_manager see only their own branch's invoices
     if current.get("role") in {"cashier", "stock_manager"}:
         bid = current.get("branch_id")
         if bid:
             base = base.where(Invoice.branch_id == bid)
+    # Cashier: further scope to their current open shift's time window
+    if current.get("role") == "cashier":
+        shift = (await db.execute(
+            select(Shift).where(
+                Shift.org_id == current["org_id"],
+                Shift.user_id == current["user_id"],
+                Shift.status == "open",
+            ).order_by(Shift.opened_at.desc()).limit(1)
+        )).scalar_one_or_none()
+        if shift:
+            base = base.where(Invoice.created_at >= shift.opened_at)
     if status_:
         base = base.where(Invoice.status == status_)
     if date_from:
@@ -548,10 +560,10 @@ async def update_status(
     if new_status not in allowed.get(inv.status, set()):
         raise HTTPException(422, f"Cannot move from '{inv.status}' to '{new_status}'.")
 
-    # Block any status change that affects the accounting books while the period is locked:
-    # - confirming posts entries; cancelling confirmed/paid requires a reversing entry
+    # Block any transition that touches the books in a locked period:
+    # confirming posts entries; cancelling or un-confirming (→draft) requires a reversing entry
     if new_status == "confirmed" or (
-        new_status == "cancelled" and inv.status in ("confirmed", "paid")
+        new_status in ("cancelled", "draft") and inv.status in ("confirmed", "paid")
     ):
         await check_fy_not_locked(db, current["org_id"], inv.invoice_date)
 
@@ -596,8 +608,9 @@ async def delete_invoice(
     if not inv:
         raise HTTPException(404, "Invoice not found.")
 
-    # Deleting a posted invoice in a locked period bypasses accounting integrity
-    if inv.status in ("confirmed", "paid"):
+    # Deleting any invoice that ever touched the books (confirmed/paid, or was confirmed then
+    # reverted to draft but retains its invoice_number) is blocked in a locked period
+    if inv.status in ("confirmed", "paid") or inv.invoice_number:
         await check_fy_not_locked(db, current["org_id"], inv.invoice_date)
 
     inv.deleted_at = utcnow()
