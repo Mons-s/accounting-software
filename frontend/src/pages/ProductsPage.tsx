@@ -38,6 +38,9 @@ export function ProductsPage() {
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null)
   const [deleting, setDeleting]         = useState(false)
 
+  const [importing, setImporting]       = useState(false)
+  const [importResult, setImportResult] = useState<{ added: number; updated: number; skipped: number; errors: string[] } | null>(null)
+
   const PAGE_SIZE = 50
 
   // Debounce search
@@ -135,6 +138,35 @@ export function ProductsPage() {
     }
   }
 
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    e.target.value = ''
+    setImporting(true)
+    setImportResult(null)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const token = localStorage.getItem('token')
+      const res = await fetch('/products/import', {
+        method: 'POST',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+        body: form,
+      })
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}))
+        throw new Error(b.detail || `HTTP ${res.status}`)
+      }
+      const result = await res.json()
+      setImportResult(result)
+      load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Import failed')
+    } finally {
+      setImporting(false)
+    }
+  }
+
   const totalPages = Math.ceil(total / PAGE_SIZE)
 
   return (
@@ -145,18 +177,60 @@ export function ProductsPage() {
           <h1 className="text-xl font-bold text-slate-800">Products</h1>
           <p className="text-slate-400 text-sm mt-0.5">{total} products</p>
         </div>
-        {canWrite(role) && (
-          <button
-            onClick={openCreate}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg transition-colors"
-          >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-            </svg>
-            Add Product
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {canWrite(role) && (
+            <>
+              <label
+                className={`flex items-center gap-1.5 px-3 py-2 border border-slate-200 hover:bg-slate-50 text-slate-600 text-sm font-medium rounded-lg transition-colors cursor-pointer ${importing ? 'opacity-50 pointer-events-none' : ''}`}
+                title="Import products from Excel"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
+                {importing ? 'Importing…' : 'Import'}
+                <input type="file" accept=".xlsx,.xls" className="hidden" onChange={handleImport} />
+              </label>
+              <a
+                href="/products/import-template"
+                className="flex items-center gap-1.5 px-3 py-2 border border-slate-200 hover:bg-slate-50 text-slate-600 text-sm font-medium rounded-lg transition-colors"
+                title="Download Excel template"
+                onClick={async e => {
+                  e.preventDefault()
+                  try { await api.download('/products/import-template', 'bivault_products_template.xlsx') } catch { /* ignore */ }
+                }}
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                Template
+              </a>
+            </>
+          )}
+          {canWrite(role) && (
+            <button
+              onClick={openCreate}
+              className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+              </svg>
+              Add Product
+            </button>
+          )}
+        </div>
       </div>
+
+      {importResult && (
+        <div className="mb-4 p-3 bg-green-50 border border-green-200 text-green-800 text-sm rounded-lg flex items-start justify-between">
+          <span>
+            Import complete: <b>{importResult.added}</b> added, <b>{importResult.updated}</b> updated, <b>{importResult.skipped}</b> skipped.
+            {importResult.errors.length > 0 && (
+              <span className="ml-2 text-amber-700">{importResult.errors.length} row error(s).</span>
+            )}
+          </span>
+          <button onClick={() => setImportResult(null)} className="ml-4 text-green-600 hover:text-green-800 font-bold">×</button>
+        </div>
+      )}
 
       {/* Search */}
       <div className="mb-4">

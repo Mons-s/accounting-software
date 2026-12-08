@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
@@ -21,8 +22,9 @@ from api.database import get_session
 from api.models.base import new_uuid, utcnow
 from api.models.master import Client, FinancialYear, Product
 from api.models.sales import Invoice, InvoiceItem
-from api.models.tenancy import Branch
+from api.models.tenancy import Branch, GstRegistration, LegalEntity, Organisation
 from api.routers.auth import get_current_user
+from api.utils.invoice_pdf import generate_invoice_pdf
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
@@ -576,3 +578,117 @@ async def delete_invoice(
     inv.deleted_at = utcnow()
     inv.updated_at = utcnow()
     await db.commit()
+
+
+@router.get("/{invoice_id}/pdf")
+async def download_invoice_pdf(
+    invoice_id: str,
+    db:         AsyncSession = Depends(get_session),
+    current:    dict         = Depends(get_current_user),
+) -> StreamingResponse:
+    """Generate and return the invoice as a PDF (application/pdf)."""
+    org_id = current["org_id"]
+
+    r = await db.execute(
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.org_id == org_id,
+                              Invoice.deleted_at.is_(None))
+    )
+    inv = r.scalar_one_or_none()
+    if not inv:
+        raise HTTPException(404, "Invoice not found.")
+
+    items_r = await db.execute(
+        select(InvoiceItem).where(InvoiceItem.invoice_id == inv.id).order_by(InvoiceItem.sort_order)
+    )
+    inv_items = list(items_r.scalars().all())
+
+    # Fetch client details
+    client_name  = client_addr = client_gstin = client_state = ""
+    client_email = client_phone = ""
+    if inv.client_id:
+        cr = await db.execute(select(Client).where(Client.id == inv.client_id, Client.org_id == org_id))
+        c  = cr.scalar_one_or_none()
+        if c:
+            client_name  = c.name or ""
+            client_addr  = c.address or ""
+            client_gstin = c.gstin or ""
+            client_state = c.state_code or ""
+            client_email = c.email or ""
+            client_phone = c.phone or ""
+
+    # Fetch firm details (org → legal entity → gst reg → branch)
+    org = (await db.execute(select(Organisation).where(Organisation.id == org_id))).scalar_one_or_none()
+    le  = (await db.execute(
+        select(LegalEntity).where(LegalEntity.org_id == org_id, LegalEntity.deleted_at.is_(None))
+    )).scalar_one_or_none()
+    gst = None
+    if le:
+        gst = (await db.execute(
+            select(GstRegistration).where(GstRegistration.org_id == org_id, GstRegistration.is_active == 1)
+        )).scalar_one_or_none()
+    branch = (await db.execute(
+        select(Branch).where(Branch.org_id == org_id, Branch.deleted_at.is_(None))
+    )).scalar_one_or_none()
+
+    firm = {
+        "firm_name":  (gst.trade_name if gst and gst.trade_name else None) or (le.name if le else None) or (org.name if org else ""),
+        "trade_name": gst.trade_name if gst else None,
+        "gstin":      gst.gstin if gst else None,
+        "address":    branch.address if branch else None,
+        "state":      gst.state_code if gst else None,
+        "phone":      None,
+        "email":      None,
+        "bank_name":  None, "bank_account": None, "bank_ifsc": None, "bank_branch": None,
+        "upi_id":     None, "terms": None,
+    }
+
+    invoice_dict = {
+        "invoice_number": inv.invoice_number,
+        "invoice_date":   inv.invoice_date,
+        "due_date":       inv.due_date,
+        "status":         inv.status,
+        "supply_type":    inv.supply_type,
+        "subtotal":       inv.subtotal,
+        "taxable_value":  inv.taxable_value,
+        "cgst_amount":    inv.cgst_amount,
+        "sgst_amount":    inv.sgst_amount,
+        "igst_amount":    inv.igst_amount,
+        "round_off":      inv.round_off,
+        "total_amount":   inv.total_amount,
+        "notes":          inv.notes,
+        "client_name":    client_name,
+        "client_address": client_addr,
+        "client_gstin":   client_gstin,
+        "client_state":   client_state,
+        "client_email":   client_email,
+        "client_phone":   client_phone,
+    }
+
+    items_list = [
+        {
+            "description":   it.description,
+            "hsn_code":      it.hsn_code,
+            "quantity":      it.quantity,
+            "unit":          it.unit,
+            "unit_price":    it.unit_price,
+            "taxable_value": it.taxable_value,
+            "cgst_rate":     it.cgst_rate,
+            "cgst_amount":   it.cgst_amount,
+            "sgst_rate":     it.sgst_rate,
+            "sgst_amount":   it.sgst_amount,
+            "igst_rate":     it.igst_rate,
+            "igst_amount":   it.igst_amount,
+            "total_amount":  it.total_amount,
+        }
+        for it in inv_items
+    ]
+
+    pdf_bytes = generate_invoice_pdf(invoice_dict, items_list, firm)
+    fname = f"invoice-{inv.invoice_number or inv.id}.pdf"
+
+    import io
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

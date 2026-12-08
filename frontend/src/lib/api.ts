@@ -36,4 +36,24 @@ export const api = {
   put:    <T>(path: string, body: unknown)   => request<T>(path, { method: 'PUT',    body: JSON.stringify(body) }),
   patch:  <T>(path: string, body?: unknown)  => request<T>(path, { method: 'PATCH',  body: body ? JSON.stringify(body) : undefined }),
   delete: (path: string)                     => request<void>(path, { method: 'DELETE' }),
+
+  /** Download a binary response (PDF, Excel) and trigger browser save-as dialog. */
+  async download(path: string, filename: string): Promise<void> {
+    const token = getToken()
+    const headers: Record<string, string> = {}
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const res = await fetch(path, { headers })
+    if (res.status === 401) { clearAuth(); window.location.href = '/login'; return }
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
+      try { const b = await res.json(); detail = b.detail || detail } catch { /* ignore */ }
+      throw new Error(detail)
+    }
+    const blob = await res.blob()
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    a.href = url; a.download = filename
+    document.body.appendChild(a); a.click()
+    document.body.removeChild(a); URL.revokeObjectURL(url)
+  },
 }

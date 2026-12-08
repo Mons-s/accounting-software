@@ -6,6 +6,15 @@ import { canDelete } from '../lib/auth'
 import { getUser } from '../lib/auth'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 
+function DownloadIcon() {
+  return (
+    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+        d="M12 10v6m0 0l-3-3m3 3l3-3M3 17v3a1 1 0 001 1h16a1 1 0 001-1v-3" />
+    </svg>
+  )
+}
+
 const STATUS_TABS = ['all', 'draft', 'confirmed', 'paid', 'cancelled'] as const
 
 const STATUS_BADGE: Record<string, string> = {
@@ -28,8 +37,9 @@ export function InvoicesPage() {
   const [tab, setTab]           = useState<typeof STATUS_TABS[number]>('all')
   const [q, setQ]               = useState('')
   const [loading, setLoading]   = useState(false)
-  const [deleteId, setDeleteId] = useState<string | null>(null)
-  const [error, setError]       = useState('')
+  const [deleteId, setDeleteId]     = useState<string | null>(null)
+  const [pdfLoading, setPdfLoading] = useState<string | null>(null)
+  const [error, setError]           = useState('')
 
   const PAGE_SIZE = 50
 
@@ -51,6 +61,18 @@ export function InvoicesPage() {
   }, [page, tab, q])
 
   useEffect(() => { load() }, [load])
+
+  async function handleDownloadPdf(inv: Invoice) {
+    setPdfLoading(inv.id)
+    try {
+      const filename = `invoice-${inv.invoice_number || inv.id}.pdf`
+      await api.download(`/invoices/${inv.id}/pdf`, filename)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setPdfLoading(null)
+    }
+  }
 
   async function handleDelete() {
     if (!deleteId) return
@@ -173,6 +195,14 @@ export function InvoicesPage() {
                       className="text-indigo-600 hover:text-indigo-800 text-xs font-medium"
                     >
                       {inv.status === 'draft' ? 'Edit' : 'View'}
+                    </button>
+                    <button
+                      onClick={() => handleDownloadPdf(inv)}
+                      disabled={pdfLoading === inv.id}
+                      title="Download PDF"
+                      className="text-slate-500 hover:text-slate-700 disabled:opacity-40 flex items-center gap-1"
+                    >
+                      <DownloadIcon />
                     </button>
                     {canDelete(user?.role ?? '') && inv.status === 'draft' && (
                       <button
