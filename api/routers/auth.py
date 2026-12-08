@@ -211,8 +211,9 @@ async def invalidate_sessions(
 ) -> None:
     """Increment token_version for a user, immediately invalidating all their active tokens.
 
-    Any user can invalidate their own sessions. To invalidate another user the caller's
-    role (read from DB, not JWT) must rank strictly higher than the target's role.
+    Any user can invalidate their own sessions.  To invalidate another user:
+      - Caller must be owner or accountant (read from DB, not JWT claim).
+      - Accountant cannot invalidate an owner (rank check within the allowlist).
     """
     caller_id  = current.get("sub")
     caller_org = current.get("org_id")
@@ -224,18 +225,25 @@ async def invalidate_sessions(
         raise HTTPException(status_code=404, detail="User not found.")
 
     if caller_id != user_id:
-        # Read caller's role from DB so a stale JWT with an elevated role is rejected
+        # Always read roles from DB — stale JWT claims must not grant privilege
         caller_ubr = (await db.execute(
-            select(UserBranchRole.role).where(UserBranchRole.user_id == caller_id)
+            select(UserBranchRole).where(UserBranchRole.user_id == caller_id)
         )).scalar_one_or_none()
-        caller_rank = _ROLE_RANK.get(caller_ubr or "", 0)
+        caller_role_db = caller_ubr.role if caller_ubr else "viewer"
 
+        # Explicit allowlist: only owner / accountant may invalidate other users
+        if caller_role_db not in {"owner", "accountant"}:
+            raise HTTPException(
+                status_code=403,
+                detail="Only owner or accountant can invalidate other users' sessions.",
+            )
+
+        # Within the allowlist: prevent accountant from invalidating an owner
         target_ubr = (await db.execute(
-            select(UserBranchRole.role).where(UserBranchRole.user_id == user_id)
+            select(UserBranchRole).where(UserBranchRole.user_id == user_id)
         )).scalar_one_or_none()
-        target_rank = _ROLE_RANK.get(target_ubr or "", 0)
-
-        if caller_rank <= target_rank:
+        target_role_db = target_ubr.role if target_ubr else "viewer"
+        if _ROLE_RANK.get(caller_role_db, 1) <= _ROLE_RANK.get(target_role_db, 1):
             raise HTTPException(
                 status_code=403,
                 detail="Cannot invalidate sessions of a user with equal or higher privilege.",
