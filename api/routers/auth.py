@@ -88,14 +88,24 @@ def _decode_token(token: str) -> dict[str, Any]:
 
 async def get_current_user(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    db: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    """FastAPI dependency: parse Bearer token → user dict."""
+    """FastAPI dependency: parse Bearer token → user dict, verify account still active."""
     if not creds:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing Authorization header.",
         )
-    return _decode_token(creds.credentials)
+    payload = _decode_token(creds.credentials)
+    user_row = (await db.execute(
+        select(User).where(User.id == payload["sub"])
+    )).scalar_one_or_none()
+    if not user_row or not user_row.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is deactivated.",
+        )
+    return payload
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────

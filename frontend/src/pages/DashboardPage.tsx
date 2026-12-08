@@ -14,9 +14,13 @@ function fmt(n: number) {
   return '₹' + n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+const MGR_UP = ['owner', 'accountant', 'branch_manager']
+
 export function DashboardPage() {
   const user     = getUser()
   const navigate = useNavigate()
+  const role     = user?.role ?? ''
+  const isMgr    = MGR_UP.includes(role)
   const [stats, setStats]     = useState<Stats | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -34,6 +38,7 @@ export function DashboardPage() {
       sub:   loading ? '' : `${stats?.invoices_today ?? 0} invoices`,
       color: 'bg-indigo-500',
       href:  '/invoices',
+      show:  true,
     },
     {
       label: 'Invoices Today',
@@ -41,6 +46,7 @@ export function DashboardPage() {
       sub:   'confirmed + paid',
       color: 'bg-blue-500',
       href:  '/invoices',
+      show:  true,
     },
     {
       label: 'Low Stock Items',
@@ -48,15 +54,25 @@ export function DashboardPage() {
       sub:   'below reorder level',
       color: 'bg-amber-500',
       href:  '/products',
+      show:  true,
     },
     {
+      // Pending payment totals reveal overall financial position — manager & above only
       label: 'Pending Payments',
       value: loading ? '…' : fmt(stats?.pending_amount ?? 0),
       sub:   'unpaid confirmed invoices',
       color: 'bg-rose-500',
       href:  '/invoices?status=confirmed',
+      show:  isMgr,
     },
-  ]
+  ].filter(c => c.show)
+
+  const QUICK_ACTIONS = [
+    { label: 'New Invoice', icon: '🧾', href: '/invoices/new', show: true },
+    { label: 'Add Product', icon: '📦', href: '/products',     show: isMgr },
+    { label: 'Add Client',  icon: '👤', href: '/clients',      show: true },
+    { label: 'Reports',     icon: '📊', href: '/reports',      show: isMgr },
+  ].filter(a => a.show)
 
   return (
     <div className="p-8">
@@ -92,12 +108,7 @@ export function DashboardPage() {
       <div className="bg-white rounded-xl shadow-sm border border-slate-100 p-6">
         <h2 className="text-base font-semibold text-slate-700 mb-4">Quick Actions</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {[
-            { label: 'New Invoice', icon: '🧾', href: '/invoices/new' },
-            { label: 'Add Product', icon: '📦', href: '/products' },
-            { label: 'Add Client',  icon: '👤', href: '/clients' },
-            { label: 'Reports',     icon: '📊', href: '/reports' },
-          ].map(item => (
+          {QUICK_ACTIONS.map(item => (
             <button
               key={item.label}
               onClick={() => navigate(item.href)}

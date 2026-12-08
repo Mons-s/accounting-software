@@ -11,6 +11,7 @@ from api.database import get_session
 from api.models.master import Client, Product
 from api.models.purchases import Purchase
 from api.models.sales import Invoice, InvoiceItem
+from api.permissions import MGR_UP, require_role
 from api.routers.auth import get_current_user
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -31,6 +32,7 @@ async def sales_summary(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    require_role(user, MGR_UP)
     org_id = user["org_id"]
     start, end = from_date or _this_month()[0], to_date or _this_month()[1]
 
@@ -92,6 +94,7 @@ async def gst_summary(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    require_role(user, MGR_UP)
     org_id = user["org_id"]
     start, end = from_date or _this_month()[0], to_date or _this_month()[1]
 
@@ -138,6 +141,7 @@ async def profit_loss(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    require_role(user, MGR_UP)
     org_id = user["org_id"]
     start, end = from_date or _this_month()[0], to_date or _this_month()[1]
 
@@ -178,6 +182,7 @@ async def top_products(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    require_role(user, MGR_UP)
     org_id = user["org_id"]
     start, end = from_date or _this_month()[0], to_date or _this_month()[1]
 

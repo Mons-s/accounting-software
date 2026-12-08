@@ -10,6 +10,7 @@ from api.database import get_session
 from api.models.accounting import JournalEntry, JournalEntryLine
 from api.models.master import LedgerAccount
 from api.models.tenancy import LegalEntity
+from api.permissions import ADMIN, require_role
 from api.routers.auth import get_current_user
 
 router = APIRouter(prefix="/accounting", tags=["accounting"])
@@ -24,6 +25,7 @@ async def list_ledger_accounts(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    require_role(user, ADMIN)
     org_id = user["org_id"]
     stmt = select(LedgerAccount).where(
         LedgerAccount.org_id == org_id, LedgerAccount.deleted_at.is_(None)
@@ -53,6 +55,7 @@ async def list_journal_entries(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    require_role(user, ADMIN)
     org_id = user["org_id"]
     stmt = select(JournalEntry).where(JournalEntry.org_id == org_id)
     if from_date:
@@ -86,6 +89,7 @@ async def trial_balance(
     db: AsyncSession = Depends(get_session),
 ):
     """Sum all JE lines by account to produce a trial balance."""
+    require_role(user, ADMIN)
     from sqlalchemy import func
     org_id = user["org_id"]
 
