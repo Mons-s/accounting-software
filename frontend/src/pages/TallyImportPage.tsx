@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { getToken } from '../lib/auth'
 
 const STAGES = [
   { id: 'products',         label: 'Products',          desc: 'Stock items → Products' },
@@ -44,7 +45,10 @@ export function TallyImportPage() {
     try {
       const fd = new FormData()
       fd.append('file', file)
-      const res = await fetch('/tally-import/upload', { method: 'POST', body: fd })
+      const res = await fetch('/tally-import/upload', {
+        method: 'POST', body: fd,
+        headers: { 'Authorization': `Bearer ${getToken()}` },
+      })
       if (!res.ok) {
         const e = await res.json().catch(() => ({}))
         throw new Error(e.detail || 'Upload failed')
@@ -67,7 +71,9 @@ export function TallyImportPage() {
       return
     }
     try {
-      const res = await fetch(`/tally-import/preview/${sessionId}/${stage}`)
+      const res = await fetch(`/tally-import/preview/${sessionId}/${stage}`, {
+        headers: { 'Authorization': `Bearer ${getToken()}` },
+      })
       const data: object = await res.json()
       setStagePreviews(p => ({ ...p, [stage]: data }))
       setExpandedPreview(stage)
@@ -80,7 +86,7 @@ export function TallyImportPage() {
     try {
       const res = await fetch(
         `/tally-import/import/${sessionId}/${stage}?dry_run=${dry_run}`,
-        { method: 'POST' }
+        { method: 'POST', headers: { 'Authorization': `Bearer ${getToken()}` } }
       )
       const data: StageResult = await res.json()
       setStageResults(r => ({ ...r, [stage]: data }))

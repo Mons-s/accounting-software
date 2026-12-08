@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { api } from '../lib/api'
 
 const SECTIONS = [
   '194C', '194J', '194I', '194H', '194A', '194B', '194D',
@@ -34,8 +35,8 @@ interface Summary {
   by_section: { section: string; count: number; payment_total: number; tds_total: number }[]
 }
 
-const fmt = (n: number) =>
-  '₹' + n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const fmt = (n: number | undefined | null) =>
+  n != null ? '₹' + n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'
 
 export function TDSPage() {
   const [entries, setEntries] = useState<TDSEntry[]>([])
@@ -55,12 +56,14 @@ export function TDSPage() {
 
   const load = async () => {
     setLoading(true)
-    const [ents, sum] = await Promise.all([
-      fetch(`/tds${sectionFilter ? `?section=${sectionFilter}` : ''}`).then(r => r.json()),
-      fetch('/tds/summary').then(r => r.json()),
-    ])
-    setEntries(Array.isArray(ents) ? ents : [])
-    setSummary(sum)
+    try {
+      const [ents, sum] = await Promise.all([
+        api.get<TDSEntry[]>(`/tds${sectionFilter ? `?section=${sectionFilter}` : ''}`),
+        api.get<Summary>('/tds/summary'),
+      ])
+      setEntries(Array.isArray(ents) ? ents : [])
+      setSummary(sum)
+    } catch { /* ignore load errors */ }
     setLoading(false)
   }
 
@@ -86,15 +89,11 @@ export function TDSPage() {
     e.preventDefault()
     setSubmitting(true)
     try {
-      await fetch('/tds', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...form,
-          payment_amount: parseFloat(form.payment_amount),
-          tds_rate: parseFloat(form.tds_rate),
-          tds_amount: parseFloat(form.tds_amount),
-        }),
+      await api.post('/tds', {
+        ...form,
+        payment_amount: parseFloat(form.payment_amount),
+        tds_rate: parseFloat(form.tds_rate),
+        tds_amount: parseFloat(form.tds_amount),
       })
       setShowModal(false)
       setForm({
@@ -113,11 +112,7 @@ export function TDSPage() {
     if (!showChallanModal) return
     setSubmitting(true)
     try {
-      await fetch(`/tds/${showChallanModal.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(challanForm),
-      })
+      await api.patch(`/tds/${showChallanModal.id}`, challanForm)
       setShowChallanModal(null)
       await load()
     } finally {
@@ -127,7 +122,7 @@ export function TDSPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this TDS entry?')) return
-    await fetch(`/tds/${id}`, { method: 'DELETE' })
+    await api.delete(`/tds/${id}`)
     await load()
   }
 

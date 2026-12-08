@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.database import get_session
@@ -350,7 +351,8 @@ async def list_invoices(
     total   = total_r.scalar_one()
 
     rows_r = await db.execute(
-        base.order_by(Invoice.invoice_date.desc(), Invoice.created_at.desc())
+        base.options(selectinload(Invoice.items))
+            .order_by(Invoice.invoice_date.desc(), Invoice.created_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
     )
